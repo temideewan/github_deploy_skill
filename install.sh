@@ -128,6 +128,22 @@ else
   BASE="$PROJECT_DIR"
 fi
 
+# AGENTS.md: an existing section must have exactly one start and one end
+# marker, in that order, or rewriting it could drop the rest of the file.
+MD_START="<!-- $NAME skill: start -->"
+MD_END="<!-- $NAME skill: end -->"
+if [ "$AGENTS_MD" -eq 1 ] && [ -f "$PROJECT_DIR/AGENTS.md" ]; then
+  starts=$(grep -cxF "$MD_START" "$PROJECT_DIR/AGENTS.md" || true)
+  ends=$(grep -cxF "$MD_END" "$PROJECT_DIR/AGENTS.md" || true)
+  if [ "$starts" -ne 0 ] || [ "$ends" -ne 0 ]; then
+    first_start=$({ grep -nxF "$MD_START" "$PROJECT_DIR/AGENTS.md" || true; } | head -1 | cut -d: -f1)
+    first_end=$({ grep -nxF "$MD_END" "$PROJECT_DIR/AGENTS.md" || true; } | head -1 | cut -d: -f1)
+    if [ "$starts" -ne 1 ] || [ "$ends" -ne 1 ] || [ "${first_start:-0}" -ge "${first_end:-0}" ]; then
+      fail "$PROJECT_DIR/AGENTS.md has an incomplete $NAME section (it needs one \"$MD_START\" line, then one \"$MD_END\" line). Fix or remove it, then run this again"
+    fi
+  fi
+fi
+
 # Check every destination before touching any.
 for d in "${DIRS[@]}"; do
   dest="$BASE/$d/$NAME"
@@ -156,8 +172,8 @@ DEST="${INSTALLED[0]}"
 if [ "$AGENTS_MD" -eq 1 ]; then
   REL="${DEST#"$BASE"/}"
   MD="$PROJECT_DIR/AGENTS.md"
-  START="<!-- $NAME skill: start -->"
-  END="<!-- $NAME skill: end -->"
+  START="$MD_START"
+  END="$MD_END"
   BLOCK=$(cat <<EOF
 $START
 ## Deploying pull requests

@@ -59,7 +59,7 @@ Unknown fields are reported as errors, so a typo like `mergeMetod` doesn't silen
 ## Command line
 
 ```
-promote.sh <pr-number | pr-url | latest> <environment> [--dry-run] [--yes] [--json] [--no-wait] [--config FILE]
+promote.sh <pr-number | pr-url | latest> <environment> [--dry-run] [--yes] [--json] [--no-wait] [--expect-head SHA] [--config FILE]
 promote.sh --describe | --validate [--config FILE]
 ```
 
@@ -67,10 +67,11 @@ promote.sh --describe | --validate [--config FILE]
 |---|---|
 | `--dry-run` | Print the plan; open and merge nothing. |
 | `--yes` | Needed for an environment with `confirm: true`, and when `latest` picks a PR that is still open. |
+| `--expect-head SHA` | Stop unless the PR's head commit starts with `SHA` (the dry run shows it). Ties a confirmation to the code the user saw. |
 | `--no-wait` | Don't block on CI, a merge queue or GitHub catching up: do what can be done now, then exit 3 with a `WAITING:` line. Run the same command again later to continue. For agents and CI steps with a time limit. |
-| `--json` | Print one JSON object on stdout at the end: `status` (`done`, `dry-run`, `waiting` or `stopped`), `message`, `pr`, `environment`, `branch`, `dryRun` and `hops` (`pr`, `head`, `base`, `result`). Progress goes to stderr. |
+| `--json` | Print one JSON object on stdout at the end: `status` (`done`, `dry-run`, `waiting` or `stopped`), `message`, `pr`, `head` (the PR's head commit), `environment`, `branch`, `dryRun`, `verified` and `hops` (`pr`, `head`, `base`, `result`). `verified` is `true` when the PR's merge commit was found on the target branch, and `false` when that couldn't be checked, for example because a promotion was squashed (by the config, or by a merge queue's own setting). Progress goes to stderr. |
 
-Exit status is 0 on success, 1 when it stops, and 3 when `--no-wait` returns before it's finished. Running the same command again picks up where it left off.
+Exit status is 0 on success, 1 when it stops, and 3 when `--no-wait` returns before it's finished. Running the same command again picks up where it left off; with `latest`, re-run with the PR number it picked instead.
 
 ## Template placeholders
 

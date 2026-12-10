@@ -81,6 +81,13 @@ grep -q '.agents/skills/deploy/SKILL.md' "$WORK/multi/AGENTS.md" && grep -q '^# 
 OUT=$(inst --project "$WORK/multi" --agent agents-md --force)
 [ "$(grep -c 'deploy skill: start' "$WORK/multi/AGENTS.md")" -eq 1 ] && ok || no "agents-md: re-run keeps one section" "$(cat "$WORK/multi/AGENTS.md")"
 
+# A start marker without an end marker: refuse, and leave the file alone.
+printf '# Notes\n<!-- deploy skill: start -->\nold\n## Keep me\n' >"$WORK/multi/AGENTS.md"
+cp "$WORK/multi/AGENTS.md" "$WORK/agents-before.md"
+OUT=$(inst --project "$WORK/multi" --agent agents-md --force)
+[ $? -ne 0 ] && echo "$OUT" | grep -q "incomplete deploy section" && cmp -s "$WORK/multi/AGENTS.md" "$WORK/agents-before.md" && ok ||
+  no "agents-md: a broken section is refused, file untouched" "$OUT"
+
 # --- branch detection ----------------------------------------------------------------
 project "$WORK/mm" main master develop
 OUT=$(inst --project "$WORK/mm" --agent agents)

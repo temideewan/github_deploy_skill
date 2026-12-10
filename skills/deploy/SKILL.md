@@ -50,17 +50,25 @@ If this says no config was found, go to **Set up a flow** before deploying.
    bash <skill-dir>/scripts/promote.sh <pr|url|latest> <environment> --dry-run
    ```
 
-   Only add `--yes` once the user has said yes to that plan. Otherwise, the user's request to deploy is the authorization to merge at every hop up to that environment. Don't ask again, and never go past the requested environment.
+   The dry run's first lines show the PR it picked and its head commit (`PR #583 (OPEN, head 1a2b3c4d5e6f)`). Only once the user has said yes to that plan, run it with **that PR number** (not `latest`, which could pick a different PR by now), `--yes`, and `--expect-head <head>`, so the run stops if the PR changed after the user saw it:
+
+   ```bash
+   bash <skill-dir>/scripts/promote.sh 583 <environment> --yes --expect-head 1a2b3c4d5e6f
+   ```
+
+   Otherwise, the user's request to deploy is the authorization to merge at every hop up to that environment. Don't ask again, and never go past the requested environment.
 4. **Run it.** It waits on CI, which can take many minutes, so run it as a long-running or background command if your environment allows:
 
    ```bash
-   bash <skill-dir>/scripts/promote.sh <pr|url|latest> <environment> [--yes]
+   bash <skill-dir>/scripts/promote.sh <pr|url|latest> <environment>
    ```
 
-   **If your commands have a time limit**, add `--no-wait`. The script then does whatever can be done right away, and instead of waiting for CI or a merge queue it exits with status 3 and a `WAITING:` line saying what it's waiting for. Tell the user, then run the same command again a minute or two later, until it prints `DONE:` or `STOPPED:`. Each run picks up where the last one stopped: merged PRs are skipped, open promotion PRs are reused, and up-to-date hops are skipped. Without `--no-wait`, if a run is cut off, running the same command again also continues.
+   **If your commands have a time limit**, add `--no-wait`. The script then does whatever can be done right away, and instead of waiting for CI or a merge queue it exits with status 3 and a `WAITING:` line saying what it's waiting for and how to continue. Tell the user, then run the command the `WAITING:` line gives a minute or two later, until it prints `DONE:` or `STOPPED:`. Always re-run with the PR number, never `latest`. Each run picks up where the last one stopped: merged PRs are skipped, open promotion PRs are reused, and up-to-date hops are skipped. Without `--no-wait`, if a run is cut off, running the same command again also continues.
 
-   Add `--json` if you'd rather parse the result: one JSON object on stdout (`status` = `done`, `dry-run`, `waiting` or `stopped`; `message`; `pr`; `environment`; `branch`; `hops`), with progress on stderr.
-5. **When it finishes, report each hop** (`HOP` lines, or `hops` in JSON): the PR number with a link, the two branches, and whether it was merged or skipped.
+   Add `--json` if you'd rather parse the result: one JSON object on stdout (`status` = `done`, `dry-run`, `waiting` or `stopped`; `message`; `pr`; `head`; `environment`; `branch`; `verified`; `hops`), with progress on stderr.
+5. **When it finishes, report each hop**. If `DONE:` says `not verified` (`verified: false` in JSON), the script couldn't confirm the PR's commit on the target branch, usually because a promotion was squashed; tell the user, so they can check it there.
+
+   Report (`HOP` lines, or `hops` in JSON): the PR number with a link, the two branches, and whether it was merged or skipped.
    - If it printed `STOPPED:`, say which PR and check failed, and include the failing check's name and link (`gh pr checks <n>`).
    - Don't retry a failed check or a blocked merge, and don't bypass checks or branch protection. Ask the user how to proceed. (Re-running after a timeout or a merge queue delay is fine: that's not a retry of a failure.)
 

@@ -19,7 +19,7 @@ for arg in "$@"; do
   esac
 done
 
-MIN_GH="2.20.0" # `gh pr checks --watch` and `--json` on pr commands
+MIN_GH="2.29.0" # `autoMergeRequest` in `gh pr view --json`
 MIN_JQ="1.6"    # IN(), ascii_downcase, any/2
 FAILED=0
 TOOLS_MISSING=0 # a tool, which --install can fix

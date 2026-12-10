@@ -13,6 +13,9 @@
 #                    "confirm", or `latest` when it picks a PR that isn't merged
 #   --json           print one JSON object on stdout at the end (progress goes
 #                    to stderr)
+#   --expect-head SHA
+#                    stop unless the PR's head commit starts with SHA (as shown
+#                    by --dry-run), so a confirmation covers the code it saw
 #   --no-wait        don't block on CI or a merge queue: do what can be done
 #                    now, then exit 3 with WAITING. Run the same command again
 #                    later to continue. For callers with a time limit.
@@ -40,6 +43,8 @@ DRY_RUN=0
 YES=0
 JSON=0
 NO_WAIT=0
+EXPECT_HEAD=""
+VERIFIED=""
 CONFIG="${DEPLOY_CONFIG:-}"
 POSITIONAL=()
 HOPS="" # one "pr<TAB>head<TAB>base<TAB>result" line per hop
@@ -57,9 +62,9 @@ emit_json() {
   if [ -n "$HOPS" ] && command -v jq >/dev/null 2>&1; then
     hops=$(printf '%s' "$HOPS" | jq -R 'split("\t") | {pr: (if .[0] == "-" then null else (.[0] | tonumber) end), head: .[1], base: .[2], result: .[3]}' | jq -s -c .)
   fi
-  printf '{"status":%s,"message":%s,"pr":%s,"environment":%s,"branch":%s,"dryRun":%s,"hops":%s}\n' \
-    "$(json_str "$1")" "$(json_str "$2")" "$pr" "$(json_str "${ENV_NAME:-}")" \
-    "$(json_str "${TARGET_BRANCH:-}")" "$([ "$DRY_RUN" -eq 1 ] && echo true || echo false)" "$hops"
+  printf '{"status":%s,"message":%s,"pr":%s,"head":%s,"environment":%s,"branch":%s,"dryRun":%s,"verified":%s,"hops":%s}\n' \
+    "$(json_str "$1")" "$(json_str "$2")" "$pr" "$(json_str "${PR_HEAD:-}")" "$(json_str "${ENV_NAME:-}")" \
+    "$(json_str "${TARGET_BRANCH:-}")" "$([ "$DRY_RUN" -eq 1 ] && echo true || echo false)" "${VERIFIED:-null}" "$hops"
 }
 
 die() {
@@ -74,7 +79,7 @@ hop() { # $1 = pr or -, $2 = head, $3 = base, $4 = result
   if [ "$JSON" -eq 1 ]; then echo "HOP $1 $2 -> $3 $4" >&2; else echo "HOP $1 $2 -> $3 $4"; fi
 }
 usage() {
-  die "usage: promote.sh <pr-number|pr-url|latest> <environment> [--dry-run] [--yes] [--json] [--no-wait] [--config FILE]
+  die "usage: promote.sh <pr-number|pr-url|latest> <environment> [--dry-run] [--yes] [--json] [--no-wait] [--expect-head SHA] [--config FILE]
        promote.sh --describe | --validate [--config FILE]"
 }
 
@@ -85,6 +90,7 @@ while [ $# -gt 0 ]; do
     --yes) YES=1 ;;
     --json) JSON=1 ;;
     --no-wait) NO_WAIT=1 ;;
+    --expect-head) [ $# -ge 2 ] || usage; EXPECT_HEAD="$2"; shift ;;
     --describe) MODE=describe ;;
     --validate) MODE=validate ;;
     --config) [ $# -ge 2 ] || usage; CONFIG="$2"; shift ;;
@@ -124,7 +130,8 @@ CONFIG_PROBLEMS=$(jq -r '
   def str: type == "string" and length > 0;
   def strs: type == "array" and length > 0 and all(.[]; str);
   def unknown($allowed): if type == "object" then keys - $allowed else [] end;
-  def ref_ok: str and (startswith("-") | not);
+  def clean: test("[[:cntrl:]]") | not;
+  def ref_ok: str and (startswith("-") | not) and clean;
   def seconds($name): if . == null or (type == "number" and . >= 0) then empty else "checks.\($name) must be a number of seconds, 0 or more" end;
   if type != "object" then "the config must be a JSON object" else
   (.branches // null) as $b
@@ -140,7 +147,7 @@ CONFIG_PROBLEMS=$(jq -r '
        elif ($b | unique | length) != ($b | length) then "branches has duplicates"
        else ($b[] | select(ref_ok | not) | "branch \"\(.)\" is not a valid branch name") end),
       (if ($e | type) != "object" or ($e | length) == 0 then "environments must map at least one environment name to a branch"
-       else empty end),
+       else ($e | keys[] | select(clean | not) | "environment name \(tojson) has a control character (such as a tab)") end),
       (if ($e | type) == "object" then
          ($e | to_entries[]
           | .key as $k
@@ -151,7 +158,7 @@ CONFIG_PROBLEMS=$(jq -r '
                elif ($b | strs) and (.value.branch as $br | $b[1:] | any(.[]; . == $br) | not) then
                  "environments.\($k).branch \"\(.value.branch)\" must be one of the promotion branches: \($b[1:] | join(", "))"
                else empty end),
-              (if .value.aliases == null or (.value.aliases | type == "array" and all(.[]; str)) then empty
+              (if .value.aliases == null or (.value.aliases | type == "array" and all(.[]; str and clean)) then empty
                else "environments.\($k).aliases must be an array of names" end),
               (if .value.confirm == null or (.value.confirm | type) == "boolean" then empty
                else "environments.\($k).confirm must be true or false (not \(.value.confirm | tojson))" end)
@@ -270,10 +277,11 @@ if [ "$TARGET_INPUT" = "latest" ]; then
   PICK=$(printf '%s\n%s\n' "$OPEN_LATEST" "$MERGED_LATEST" | grep . | sort | tail -1)
   [ -n "$PICK" ] || die "no PR of yours into $FIRST_BRANCH found"
   PR="${PICK#*$'\t'}"
-elif [[ "$TARGET_INPUT" =~ ^https?://[^/]+/([^/]+)/([^/]+)/pull/([0-9]+)([/?#].*)?$ ]]; then
-  URL_REPO="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
-  PR="${BASH_REMATCH[3]}"
-  HERE=$(gh repo view --json nameWithOwner --jq .nameWithOwner) || die "could not tell which GitHub repository this is"
+elif [[ "$TARGET_INPUT" =~ ^https?://([^/]+)/([^/]+)/([^/]+)/pull/([0-9]+)([/?#].*)?$ ]]; then
+  URL_REPO="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}/${BASH_REMATCH[3]}"
+  PR="${BASH_REMATCH[4]}"
+  HERE=$(gh repo view --json url --jq .url) || die "could not tell which GitHub repository this is"
+  HERE="${HERE#*://}"
   [ "$(echo "$URL_REPO" | tr '[:upper:]' '[:lower:]')" = "$(echo "$HERE" | tr '[:upper:]' '[:lower:]')" ] ||
     die "$TARGET_INPUT is a PR in $URL_REPO, but this repository is $HERE"
 else
@@ -285,6 +293,18 @@ PR_INFO=$(gh pr view "$PR" --json baseRefName,state,headRefOid,title \
   --jq '[.baseRefName, .state, .headRefOid, .title] | @tsv') || die "PR #$PR not found"
 IFS=$'\t' read -r BASE STATE PR_HEAD TITLE <<<"$PR_INFO"
 
+# How to run this again. `latest` can pick a different PR next time, so a
+# re-run names the PR it picked.
+RERUN="run the same command again"
+if [ "$TARGET_INPUT" = latest ]; then
+  log "latest is #$PR"
+  RERUN="run the same command again with #$PR in place of latest"
+fi
+
+if [ -n "$EXPECT_HEAD" ] && [[ "$PR_HEAD" != "$EXPECT_HEAD"* ]]; then
+  die "#$PR's head is now ${PR_HEAD:0:12}, not $EXPECT_HEAD as approved. Run the dry run again and get a new approval"
+fi
+
 if [ "$TARGET_INPUT" = latest ] && [ "$STATE" = OPEN ] && [ "$DRY_RUN" -eq 0 ] && [ "$YES" -eq 0 ]; then
   die "latest is #$PR ($TITLE), which is still open and would be merged. Check it's the right PR, then run again with #$PR or with --yes"
 fi
@@ -294,7 +314,7 @@ START_INDEX=$(branch_index "$BASE")
 [ "$START_INDEX" -le "$TARGET_INDEX" ] || die "PR #$PR targets '$BASE', which is past $ENV_NAME ($TARGET_BRANCH)"
 
 [ "$DRY_RUN" -eq 1 ] && log "DRY RUN: nothing will be opened or merged"
-log "PR #$PR ($STATE): $TITLE -> $ENV_NAME ($TARGET_BRANCH)"
+log "PR #$PR ($STATE, head ${PR_HEAD:0:12}): $TITLE -> $ENV_NAME ($TARGET_BRANCH)"
 
 # --- helpers ------------------------------------------------------------------
 fetch() { # fetch the named branches into refs/remotes/$REMOTE/
@@ -308,31 +328,40 @@ fetch() { # fetch the named branches into refs/remotes/$REMOTE/
 # the same command again later; otherwise sleep one poll interval.
 wait_or_return() { # $1 = what we are waiting for
   if [ "$NO_WAIT" -eq 1 ]; then
-    echo "WAITING: $1. Run the same command again to continue" >&2
+    echo "WAITING: $1. To continue, $RERUN" >&2
     [ "$JSON" -eq 1 ] && emit_json waiting "$1"
     exit 3
   fi
   sleep "$POLL_INTERVAL"
 }
 
-# Waits for PR $1's checks to pass. Ages are measured from the later of the
-# PR's creation and its head commit, so they mean the same on a re-run:
-# - no checks after noChecksTimeoutSeconds: treated as having none;
-# - all passed, but younger than settleSeconds: wait, then look again, so a
-#   check that only starts after others finish (workflow_run, deploy previews)
-#   is not missed.
+# Remembers when something was first seen, across runs (--no-wait re-runs
+# continue the same windows), in the repository's git directory.
+STATE_DIR="$(git rev-parse --absolute-git-dir 2>/dev/null || echo /nonexistent)/deploy-skill"
+since() { # $1 = key; prints the epoch seconds it was first seen
+  [ -f "$STATE_DIR/$1" ] || { mkdir -p "$STATE_DIR" && date +%s >"$STATE_DIR/$1"; } 2>/dev/null || { date +%s; return; }
+  cat "$STATE_DIR/$1"
+}
+forget() { local k; for k in "$@"; do rm -f "$STATE_DIR/$k"; done; }
+
+# Waits for PR $1's checks to pass. Both windows start when this script first
+# sees the PR's current head in that state, and carry over to a re-run:
+# - no checks for noChecksTimeoutSeconds: treated as having none;
+# - all passed: wait settleSeconds, then look again, so a check that only
+#   starts after others finish (workflow_run, deploy previews) is not missed.
 wait_checks() {
   [ "$WAIT_FOR_CHECKS" -eq 1 ] || { log "#$1: not waiting for checks (checks.waitForChecks is false)"; return 0; }
-  local info n age rc said_settle=0
+  local info n sha rc now first said_settle=0
   while :; do
-    info=$(gh pr view "$1" --json statusCheckRollup,createdAt,commits --jq '
-      [(.statusCheckRollup | length),
-       (now - ([.createdAt, (.commits | last | .committedDate // empty)] | map(fromdateiso8601) | max) | floor)]
-      | @tsv') || die "could not read the checks on #$1"
-    IFS=$'\t' read -r n age <<<"$info"
+    info=$(gh pr view "$1" --json statusCheckRollup,headRefOid \
+      --jq '[(.statusCheckRollup | length), .headRefOid] | @tsv') || die "could not read the checks on #$1"
+    IFS=$'\t' read -r n sha <<<"$info"
     if [ "$n" -eq 0 ]; then
-      if [ "$age" -ge "$NO_CHECKS_TIMEOUT" ]; then
+      first=$(since "pr$1-$sha-nochecks")
+      now=$(date +%s) # after since(), so the age is never negative
+      if [ $((now - first)) -ge "$NO_CHECKS_TIMEOUT" ]; then
         log "#$1: no checks reported after ${NO_CHECKS_TIMEOUT}s, treating as none"
+        forget "pr$1-$sha-nochecks"
         return 0
       fi
       wait_or_return "#$1 has no checks yet (treated as none after ${NO_CHECKS_TIMEOUT}s)"
@@ -342,16 +371,20 @@ wait_checks() {
     rc=$?
     case "$rc" in
       0)
-        if [ "$age" -lt "$SETTLE" ]; then
+        first=$(since "pr$1-$sha-passed")
+        now=$(date +%s)
+        if [ $((now - first)) -lt "$SETTLE" ]; then
           [ "$said_settle" -eq 1 ] || log "#$1: checks passed; waiting ${SETTLE}s in case more start"
           said_settle=1
           wait_or_return "#$1's checks passed, waiting ${SETTLE}s in case more start"
           continue
         fi
+        forget "pr$1-$sha-nochecks" "pr$1-$sha-passed"
         log "#$1: all checks passed"
         return 0 ;;
       8)
         # Still running.
+        forget "pr$1-$sha-passed"
         [ "$NO_WAIT" -eq 1 ] && wait_or_return "checks are still running on #$1"
         gh pr checks "$1" --watch --interval "$POLL_INTERVAL" >/dev/null 2>&1
         gh pr checks "$1" >/dev/null 2>&1
@@ -361,6 +394,7 @@ wait_checks() {
         fi
         ;;
       *)
+        forget "pr$1-$sha-passed"
         gh pr checks "$1" >&2
         die "checks did not pass on #$1" ;;
     esac
@@ -381,17 +415,32 @@ wait_head() {
   done
 }
 
+# True if PR $1 already has a merge on the way: auto-merge, or a merge queue.
+merge_requested() {
+  local r
+  r=$(gh pr view "$1" --json autoMergeRequest --jq '.autoMergeRequest != null') || die "could not read #$1"
+  [ "$r" = true ] && return 0
+  r=$(gh api graphql -F owner='{owner}' -F repo='{repo}' -F n="$1" -f query='
+    query($owner: String!, $repo: String!, $n: Int!) {
+      repository(owner: $owner, name: $repo) { pullRequest(number: $n) { isInMergeQueue } } }' \
+    --jq '.data.repository.pullRequest.isInMergeQueue' 2>/dev/null)
+  [ "$r" = true ]
+}
+
 # Merges PR $1 with method $2, only if its head is still commit $3, then waits
 # until GitHub says it is merged (a merge queue or auto-merge can delay that).
-# On a re-run, a merge already requested is not requested again.
+# On a re-run, a merge already on the way is not requested again.
 merge() {
-  local waited=0 state requested out
-  IFS=$'\t' read -r state requested <<<"$(gh pr view "$1" --json state,autoMergeRequest \
-    --jq '[.state, (.autoMergeRequest != null)] | @tsv')" || die "could not read #$1"
-  if [ "$state" = OPEN ] && [ "$requested" != true ]; then
+  local waited=0 state out
+  state=$(gh pr view "$1" --json state --jq .state) || die "could not read #$1"
+  if [ "$state" = OPEN ] && ! merge_requested "$1"; then
     if ! out=$(gh pr merge "$1" "--$2" --match-head-commit "$3" 2>&1); then
-      # Already in a merge queue from an earlier run: wait for it below.
-      printf '%s' "$out" | grep -qi 'queue' || { printf '%s\n' "$out" >&2; die "merge failed on #$1"; }
+      # It may still have merged, or been queued, despite the error.
+      state=$(gh pr view "$1" --json state --jq .state) || die "could not read #$1"
+      if [ "$state" != MERGED ] && ! merge_requested "$1"; then
+        printf '%s\n' "$out" >&2
+        die "merge failed on #$1"
+      fi
     fi
   fi
   while :; do
@@ -402,7 +451,7 @@ merge() {
     esac
     [ "$waited" -eq 0 ] && log "#$1: not merged yet (merge queue or auto-merge), waiting"
     [ "$waited" -ge "$MERGE_TIMEOUT" ] &&
-      die "#$1 is still not merged after ${MERGE_TIMEOUT}s. Once it merges, run this again to continue"
+      die "#$1 is still not merged after ${MERGE_TIMEOUT}s. Once it merges, $RERUN"
     wait_or_return "#$1 is queued to merge (merge queue or auto-merge)"
     waited=$((waited + POLL_INTERVAL))
   done
@@ -421,6 +470,7 @@ render() { # $1 = template, $2 = head, $3 = base
 # Set once something upstream changes (or, in a dry run, would change), so
 # later hops know their branch moves.
 UPSTREAM_CHANGED=0
+PROMOTIONS_MERGED=""
 
 promote() { # $1 = head, $2 = base
   local head="$1" base="$2" pr n sha title_t body_t
@@ -478,6 +528,7 @@ promote() { # $1 = head, $2 = base
   fi
   wait_checks "$pr"
   merge "$pr" "$PROMOTION_MERGE_METHOD" "$sha"
+  PROMOTIONS_MERGED="$PROMOTIONS_MERGED $pr"
   hop "$pr" "$head" "$base" merged
   UPSTREAM_CHANGED=1
 }
@@ -516,22 +567,64 @@ if [ "$DRY_RUN" -eq 1 ]; then
 fi
 
 # --- check it landed ----------------------------------------------------------
-# The feature PR's merge commit must now be on the target branch. Squashed or
-# rebased promotions copy commits instead, so there the check can't apply.
+# Is commit $1 on commit $2? 0 yes, 1 no, 2 can't tell. A shallow clone lacks
+# the history to answer locally, so then GitHub is asked.
+contains() {
+  local rc st
+  if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" != true ]; then
+    git merge-base --is-ancestor "$1" "$2" 2>/dev/null
+    rc=$?
+    [ "$rc" -le 1 ] && return "$rc"
+  fi
+  st=$(gh api "repos/{owner}/{repo}/compare/$2...$1" --jq .status 2>/dev/null) || return 2
+  case "$st" in
+    behind | identical) return 0 ;;
+    ahead | diverged) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
+# True if a promotion was squashed or rebased (by the config, or by a merge
+# queue's own setting), which copies commits instead of carrying them over.
+promotion_copied() {
+  local pr oid parents
+  [ "$START_INDEX" -lt "$TARGET_INDEX" ] || return 1
+  [ "$PROMOTION_MERGE_METHOD" = merge ] || return 0
+  for pr in $PROMOTIONS_MERGED; do
+    oid=$(gh pr view "$pr" --json mergeCommit --jq '.mergeCommit.oid // empty') || continue
+    [ -n "$oid" ] || continue
+    parents=$(gh api "repos/{owner}/{repo}/commits/$oid" --jq '.parents | length' 2>/dev/null) || continue
+    [ "$parents" = 1 ] && return 0
+  done
+  return 1
+}
+
+# The feature PR's merge commit must now be on the target branch.
 MERGE_COMMIT=$(gh pr view "$PR" --json mergeCommit --jq '.mergeCommit.oid // empty') ||
   die "could not read #$PR's merge commit"
-if [ -z "$MERGE_COMMIT" ]; then
-  die "#$PR has no merge commit, so it can't be confirmed on $TARGET_BRANCH"
-elif [ "$START_INDEX" -lt "$TARGET_INDEX" ] && [ "$PROMOTION_MERGE_METHOD" != merge ]; then
-  log "not checking that #$PR is on $TARGET_BRANCH: promotions use --$PROMOTION_MERGE_METHOD, which copies commits"
-else
-  fetch "$TARGET_BRANCH"
-  git merge-base --is-ancestor "$MERGE_COMMIT" "refs/remotes/$REMOTE/$TARGET_BRANCH" 2>/dev/null ||
-    die "#$PR's merge commit ${MERGE_COMMIT:0:12} is not on $TARGET_BRANCH, although every hop reported success"
-  log "#$PR's merge commit ${MERGE_COMMIT:0:12} is on $TARGET_BRANCH"
-fi
+[ -n "$MERGE_COMMIT" ] || die "#$PR has no merge commit, so it can't be confirmed on $TARGET_BRANCH"
+fetch "$TARGET_BRANCH"
+TIP=$(git rev-parse "refs/remotes/$REMOTE/$TARGET_BRANCH") || die "could not read $REMOTE/$TARGET_BRANCH"
+NOTE=""
+contains "$MERGE_COMMIT" "$TIP"
+case $? in
+  0)
+    VERIFIED=true
+    log "#$PR's merge commit ${MERGE_COMMIT:0:12} is on $TARGET_BRANCH" ;;
+  1)
+    if promotion_copied; then
+      VERIFIED=false
+      NOTE="a promotion was squashed or rebased, so #$PR's commit can't be traced to $TARGET_BRANCH; check it there"
+    else
+      die "#$PR's merge commit ${MERGE_COMMIT:0:12} is not on $TARGET_BRANCH, although every hop reported success"
+    fi ;;
+  *)
+    VERIFIED=false
+    NOTE="couldn't check that #$PR's merge commit ${MERGE_COMMIT:0:12} is on $TARGET_BRANCH" ;;
+esac
 
 MSG="#$PR is on $ENV_NAME ($TARGET_BRANCH)"
+[ -n "$NOTE" ] && MSG="$MSG (not verified: $NOTE)"
 if [ "$JSON" -eq 1 ]; then
   echo "DONE: $MSG" >&2
   emit_json "done" "$MSG"

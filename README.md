@@ -66,7 +66,7 @@ The installer:
 ### Requirements
 
 - `git`
-- [GitHub CLI](https://cli.github.com) `gh` 2.20 or later, signed in (`gh auth login`)
+- [GitHub CLI](https://cli.github.com) `gh` 2.29 or later, signed in (`gh auth login`)
 - [`jq`](https://jqlang.github.io/jq/) 1.6 or later
 - bash 3.2 or later (the version that ships with macOS is fine)
 
@@ -96,7 +96,7 @@ S=.agents/skills/deploy/scripts               # or wherever you installed it
 bash $S/promote.sh --describe                 # show the flow
 bash $S/promote.sh --validate                 # check the config
 bash $S/promote.sh 123 prod --dry-run         # what would happen
-bash $S/promote.sh 123 prod --yes             # do it (prod needs --yes)
+bash $S/promote.sh 123 prod --yes --expect-head 1a2b3c4  # do it (prod needs --yes; stop if the PR changed)
 bash $S/promote.sh 123 staging --json         # machine-readable result on stdout
 bash $S/promote.sh 123 staging --no-wait      # don't block; exit 3 while CI runs, re-run to continue
 ```
@@ -133,9 +133,9 @@ The config lives at `<repo root>/deploy.config.json`. Configs from earlier versi
    - wait until GitHub shows the PR at the branch's latest commit, so the checks are for that commit;
    - wait for its checks, merge, and wait until it's merged.
    Once checks pass, it waits until the commit is `checks.settleSeconds` old and reads them again, so checks that start late (such as `workflow_run` workflows) aren't skipped.
-3. **At the end**, check that the feature PR's merge commit is on the target branch.
+3. **At the end**, check that the feature PR's merge commit is on the target branch (asking GitHub when the clone is shallow). If a promotion was squashed, that can't be traced, and `DONE` says it's not verified.
 
-Promotion PRs use merge commits by default. Squashing them makes the long-lived branches' histories diverge, so later promotions conflict. With squashed promotions, the final check can't apply and is skipped.
+Promotion PRs use merge commits by default. Squashing them makes the long-lived branches' histories diverge, so later promotions conflict. With squashed promotions, the final check can't trace the commit, so `DONE` is marked not verified.
 
 ## Develop
 

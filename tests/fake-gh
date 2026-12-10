@@ -19,7 +19,8 @@
 #                       latefail-<n>, that check fails.
 #   stalehead-<n>       holds a number k: the first k reads of headRefOid
 #                       return an old commit (GitHub hasn't caught up yet)
-#   mergefail-<n>       `gh pr merge` fails
+#   mergefail-<n>       `gh pr merge` fails (printing the file's contents first)
+#   squashqueue-<n>     the merge squashes, whatever method was asked for
 #   phantom-<n>         `gh pr merge` reports success and marks it merged,
 #                       but its branch never lands
 #   queue-<n>           `gh pr merge` only queues it. If the file holds a number
@@ -93,6 +94,7 @@ do_merge() {
     cd "$w/r" || exit 1
     git config user.email gh@example.com; git config user.name gh
     git checkout -q "$base"
+    [ -f "$D/squashqueue-$n" ] && method=--squash # the queue's own strategy wins
     case "$method" in
       --merge) git merge -q --no-ff -m "Merge #$n" "origin/$head" ;;
       *) git merge -q --squash "origin/$head" && git commit -qm "#$n ($method)" ;;
@@ -113,7 +115,30 @@ case "${1:-}" in
   auth) exit 0 ;;
   repo)
     [ "$2" = view ] || exit 2
-    jq -n --arg r "$(cat "$D/repo" 2>/dev/null || echo acme/app)" '{nameWithOwner: $r}' | out "$@"
+    r=$(cat "$D/repo" 2>/dev/null || echo acme/app)
+    jq -n --arg r "$r" '{nameWithOwner: $r, url: "https://github.com/\($r)"}' | out "$@"
+    exit 0 ;;
+  api)
+    case "$2" in
+      graphql) # only isInMergeQueue
+        n=""
+        for a in "$@"; do [ "${a#n=}" != "$a" ] && n="${a#n=}"; done
+        q=false; [ -f "$D/queue-method-$n" ] && q=true
+        jq -n --argjson q "$q" '{data: {repository: {pullRequest: {isInMergeQueue: $q}}}}' | out "$@" ;;
+      */compare/*)
+        range="${2##*/compare/}"; base="${range%%...*}"; head="${range##*...}"
+        g() { git --git-dir="$REMOTE" "$@" 2>/dev/null; }
+        if [ "$(g rev-parse "$base")" = "$(g rev-parse "$head")" ]; then st=identical
+        elif g merge-base --is-ancestor "$head" "$base"; then st=behind
+        elif g merge-base --is-ancestor "$base" "$head"; then st=ahead
+        else st=diverged; fi
+        jq -n --arg st "$st" '{status: $st}' | out "$@" ;;
+      */commits/*)
+        sha="${2##*/commits/}"
+        parents=$(git --git-dir="$REMOTE" rev-list --parents -n 1 "$sha" | wc -w)
+        jq -n --argjson p "$((parents - 1))" '{parents: [range($p) | {}]}' | out "$@" ;;
+      *) echo "fake-gh: unsupported api $2" >&2; exit 2 ;;
+    esac
     exit 0 ;;
   pr) ;;
   *) echo "fake-gh: unsupported: $*" >&2; exit 2 ;;
@@ -159,7 +184,7 @@ case "$sub" in
     echo "https://github.com/acme/app/pull/$n" ;;
   merge)
     n="$1"; method="$2"
-    [ -f "$D/mergefail-$n" ] && { echo "merge blocked" >&2; exit 1; }
+    [ -f "$D/mergefail-$n" ] && { cat "$D/mergefail-$n" >&2; echo "merge blocked" >&2; exit 1; }
     f="$D/prs/$n.json"
     [ -f "$f" ] || { echo "no pull requests found" >&2; exit 1; }
     want=$(arg --match-head-commit "$@")

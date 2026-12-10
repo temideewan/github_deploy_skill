@@ -171,7 +171,7 @@ t_squashed_promotions() {
   feature 42 development "Add login"
   run 42 staging
   check "squashed promotions: exit 0" test "$CODE" -eq 0
-  check "squashed promotions: says it can't check ancestry" has "not checking that #42 is on staging"
+  check "squashed promotions: done, but says it's not verified" has "DONE: #42 is on staging (staging) (not verified: a promotion was squashed or rebased"
 }
 
 # --- stopping -------------------------------------------------------------------
@@ -370,6 +370,89 @@ t_no_wait_queue() {
   check "no-wait queue: re-run finishes once it merged" has "DONE: #42 is on staging"
 }
 
+# --- CodeRabbit review --------------------------------------------------------------
+# A depth-1 clone has no history to trace the merge commit: GitHub is asked.
+t_shallow_clone_verifies() {
+  setup
+  rm -rf "$T/repo"
+  git clone -q --depth 1 --no-single-branch "file://$REMOTE" "$T/repo" 2>/dev/null
+  config '.'
+  feature 42 development "Add login"
+  run 42 prod --yes
+  check "shallow clone: exit 0" test "$CODE" -eq 0
+  check "shallow clone: verified on main" has "#42's merge commit"
+  check "shallow clone: no false alarm" hasnt "not on main"
+  check "shallow clone: asked GitHub" file_has "$T/gh/calls" "/compare/"
+}
+
+# A merge queue that squashes, although promotions are configured to merge.
+t_queue_squashes_promotion() {
+  setup
+  feature 42 development "Add login"
+  touch "$T/gh/squashqueue-100"
+  OUT=$(cd "$T/repo" && PATH="$T/bin:$PATH" FAKE_GH_DIR="$T/gh" FAKE_GH_REMOTE="$REMOTE" bash "$PROMOTE" 42 staging --json 2>/dev/null)
+  check "queue squashes: done, not verified" bash -c "printf '%s' '$OUT' | jq -e '.status == \"done\" and .verified == false' >/dev/null"
+}
+
+t_verified_in_json() {
+  setup
+  feature 42 development "Add login"
+  OUT=$(cd "$T/repo" && PATH="$T/bin:$PATH" FAKE_GH_DIR="$T/gh" FAKE_GH_REMOTE="$REMOTE" bash "$PROMOTE" 42 staging --json 2>/dev/null)
+  check "json: verified true" bash -c "printf '%s' '$OUT' | jq -e '.verified == true and (.head | length) == 40' >/dev/null"
+}
+
+# A failed merge whose output mentions a queue is still a failure.
+t_queue_warning_is_not_queued() {
+  setup
+  feature 42 development "Add login"
+  echo "! The merge strategy for development is set by the merge queue" >"$T/gh/mergefail-42"
+  run 42 staging
+  check "queue warning: STOPPED" has "STOPPED: merge failed on #42"
+  check "queue warning: shows gh's output" has "set by the merge queue"
+}
+
+# A re-run of a queued merge doesn't ask to merge again.
+t_queued_not_requested_twice() {
+  setup
+  feature 42 development "Add login"
+  touch "$T/gh/queue-42"
+  run 42 staging --no-wait
+  run 42 staging --no-wait
+  check "queued: still waiting" has "WAITING: #42 is queued to merge"
+  check "queued: merge asked for once" test "$(grep -c 'pr merge 42' "$T/gh/calls")" -eq 1
+}
+
+# `latest` is resolved again on each run, so a re-run should name the PR.
+t_latest_rerun_names_the_pr() {
+  setup
+  feature 11 development "Newest" '{"updatedAt":"2026-12-01T00:00:00Z"}'
+  touch "$T/gh/pending-11"
+  run latest staging --yes --no-wait
+  check "latest re-run: names the PR" has "run the same command again with #11 in place of latest"
+}
+
+t_expect_head() {
+  setup
+  feature 42 development "Add login"
+  run 42 staging --expect-head 0000000
+  check "expect-head: a changed PR is refused" has "#42's head is now"
+  check "expect-head: nothing merged" no_file "$T/gh/merged"
+  run 42 staging --expect-head "$(git --git-dir="$REMOTE" rev-parse --short=12 refs/heads/feature-42)"
+  check "expect-head: matching prefix runs" test "$CODE" -eq 0
+}
+
+# The no-checks window continues across --no-wait runs.
+t_no_wait_window_carries_over() {
+  setup
+  feature 42 development "Add login"
+  echo >"$T/gh/nochecks-42"
+  run 42 staging --no-wait
+  check "window: first run waits" has "WAITING: #42 has no checks yet"
+  sleep 4
+  run 42 staging --no-wait
+  check "window: later run treats it as none" has "#42: no checks reported after 3s"
+}
+
 t_confirm_required() {
   setup
   feature 42 development "Add login"
@@ -386,7 +469,7 @@ t_latest() {
   setup
   merged_feature 9 development "Old" '{"mergedAt":"2026-01-01T00:00:00Z"}'
   run latest staging
-  check "latest: falls back to the last merged PR" has "PR #9 (MERGED)"
+  check "latest: falls back to the last merged PR" has "PR #9 (MERGED, head"
 }
 
 t_latest_prefers_newest() {
@@ -395,7 +478,7 @@ t_latest_prefers_newest() {
   feature 7 development "Draft" '{"isDraft":true,"updatedAt":"2026-09-01T00:00:00Z"}'
   merged_feature 10 development "Done"
   run latest staging --dry-run
-  check "latest: a newer merged PR beats an older open one" has "PR #10 (MERGED)"
+  check "latest: a newer merged PR beats an older open one" has "PR #10 (MERGED, head"
   check "latest: drafts are ignored" hasnt "PR #7"
   feature 11 development "Newest" '{"updatedAt":"2026-12-01T00:00:00Z"}'
   run latest staging
@@ -466,7 +549,9 @@ t_url_other_repo() {
   setup
   feature 42 development "Add login"
   run "https://github.com/someone-else/other/pull/42" staging
-  check "url: other repo refused" has "is a PR in someone-else/other, but this repository is acme/app"
+  check "url: other repo refused" has "is a PR in github.com/someone-else/other, but this repository is github.com/acme/app"
+  run "https://ghe.example.com/acme/app/pull/42" staging
+  check "url: same repo name on another host refused" has "is a PR in ghe.example.com/acme/app"
   run "https://github.com/ACME/app/pull/42/files" staging
   check "url: /files suffix and case are fine" test "$CODE" -eq 0
 }
@@ -524,6 +609,9 @@ t_validate() {
   check "validate: bad seconds" has "pollIntervalSeconds must be a number of seconds"
   v '{"branches":["a","b"],"environments":{"y":{"branch":"b"}},"checks":{"settleSeconds":-1}}'
   check "validate: negative settle" has "settleSeconds must be a number of seconds"
+  v "$(jq -n '{branches: ["a","b"], environments: {"x\tb": {branch: "b", confirm: true}, y: {branch: "b", aliases: ["p\tq"]}}}')"
+  check "validate: tab in an environment name" has "has a control character"
+  check "validate: tab in an alias" has "aliases must be an array of names"
   v '{"branches":["a","stag ing"],"environments":{"y":{"branch":"stag ing"}}}'
   check "validate: space in a branch" has 'branch "stag ing" is not a valid branch name'
   v '{"branches":["a","-main"],"environments":{"y":{"branch":"-main"}}}'
@@ -550,7 +638,9 @@ t_describe() {
 TESTS="t_staging t_prod_alias_and_reuse t_hotfix_starts_midway t_custom_flow_and_templates t_squashed_promotions
   t_failed_checks t_pending_checks t_merge_blocked t_pr_past_target t_unknown_env t_closed_pr
   t_no_checks t_checks_appear_late t_single_branch_clone t_nothing_to_promote t_merge_queue t_merge_queue_stuck
-  t_phantom_merge t_late_check t_late_check_passes t_no_wait t_no_wait_queue t_confirm_required t_latest t_latest_prefers_newest t_fork_pr_ignored
+  t_phantom_merge t_late_check t_late_check_passes t_no_wait t_no_wait_queue t_shallow_clone_verifies t_queue_squashes_promotion t_verified_in_json
+  t_queue_warning_is_not_queued t_queued_not_requested_twice t_latest_rerun_names_the_pr t_expect_head
+  t_no_wait_window_carries_over t_confirm_required t_latest t_latest_prefers_newest t_fork_pr_ignored
   t_dry_run_matches_real_run t_dry_run_skips_when_nothing_changes t_stale_head t_stale_head_timeout
   t_url_other_repo t_placeholder_in_title t_json t_config_locations t_validate t_describe"
 for t in ${ONLY:-$TESTS}; do
