@@ -1,0 +1,11 @@
+{
+  "name": "github-deploy-skill",
+  "owner": { "name": "temideewan" },
+  "plugins": [
+    {
+      "name": "github-deploy",
+      "source": "./",
+      "description": "Promote GitHub pull requests through a configurable branch chain, waiting for CI and merging at each hop."
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "name": "github-deploy",
+  "version": "1.0.0",
+  "description": "Promote GitHub pull requests through a configurable branch chain (e.g. feature -> development -> staging -> main), waiting for CI and merging at each hop.",
+  "author": { "name": "temideewan" },
+  "homepage": "https://github.com/temideewan/github_deploy_skill",
+  "repository": "https://github.com/temideewan/github_deploy_skill",
+  "keywords": ["deploy", "github", "pull-request", "ci", "release"]
+}

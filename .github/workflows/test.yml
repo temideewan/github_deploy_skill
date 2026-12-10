@@ -1,0 +1,30 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          jq --version
+          git --version
+      - name: Shellcheck
+        if: runner.os == 'Linux'
+        run: shellcheck --severity=warning install.sh skills/deploy/scripts/*.sh tests/*.sh tests/fake-gh
+      - name: Promote tests
+        run: bash tests/run.sh
+      - name: Installer tests
+        run: |
+          git config --global user.email ci@example.com
+          git config --global user.name ci
+          git config --global init.defaultBranch main
+          bash tests/install-test.sh

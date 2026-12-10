@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "remote": "origin",
+  "branches": ["development", "staging", "main"],
+  "environments": {
+    "staging": { "branch": "staging", "aliases": ["stage"] },
+    "prod": { "branch": "main", "aliases": ["production", "live"], "confirm": true }
+  },
+  "mergeMethod": "merge",
+  "promotionMergeMethod": "merge",
+  "promotionPr": {
+    "title": "{Head}",
+    "body": "Promote `{head}` to `{base}`. Includes #{pr} ({title})."
+  },
+  "checks": {
+    "waitForChecks": true,
+    "noChecksTimeoutSeconds": 180,
+    "pollIntervalSeconds": 30,
+    "registerDelaySeconds": 10
+  }
+}

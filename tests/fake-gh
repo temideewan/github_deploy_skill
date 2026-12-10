@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# A stand-in for the GitHub CLI, driven by files in $FAKE_GH_DIR:
+#   pr-<n>                     "<base>\t<state>\t<title>" for `gh pr view <n>`
+#   open-<base>-<head>         number of an open PR between two branches
+#   latest-<state>-<base>      number returned for `gh pr list --author @me`
+#   fail-<n>                   checks fail on PR <n>
+#   nochecks-<n>               PR <n> reports no checks
+#   mergefail-<n>              `gh pr merge <n>` fails
+#   next                       number for the next created PR (default 100)
+# Every call is appended to $FAKE_GH_DIR/calls.
+set -u
+D="$FAKE_GH_DIR"
+echo "$*" >>"$D/calls"
+
+arg() { # value after flag $1 in the remaining args
+  local flag="$1"; shift
+  while [ $# -gt 0 ]; do
+    [ "$1" = "$flag" ] && { echo "$2"; return; }
+    shift
+  done
+}
+
+[ "$1" = auth ] && exit 0
+[ "$1" = pr ] || { echo "fake-gh: unsupported: $*" >&2; exit 2; }
+sub="$2"; shift 2
+case "$sub" in
+  view)
+    [ -f "$D/pr-$1" ] || { echo "no pull requests found" >&2; exit 1; }
+    cat "$D/pr-$1" ;;
+  list)
+    base=$(arg --base "$@"); head=$(arg --head "$@"); state=$(arg --state "$@")
+    if [ -n "$head" ]; then
+      [ -f "$D/open-$base-$head" ] && cat "$D/open-$base-$head"
+    else
+      [ -f "$D/latest-$state-$base" ] && cat "$D/latest-$state-$base"
+    fi
+    exit 0 ;;
+  checks)
+    n="$1"
+    [ -f "$D/nochecks-$n" ] && { echo "no checks reported on the 'x' branch"; exit 1; }
+    [ -f "$D/fail-$n" ] && { echo "ci	fail	1m	https://ci.example/$n"; exit 1; }
+    echo "ci	pass	1m	https://ci.example/$n"; exit 0 ;;
+  create)
+    n=$(cat "$D/next" 2>/dev/null || echo 100)
+    echo $((n + 1)) >"$D/next"
+    echo "created $n $(arg --head "$@") -> $(arg --base "$@") title=$(arg --title "$@")" >>"$D/created"
+    echo "https://github.com/acme/app/pull/$n" ;;
+  merge)
+    [ -f "$D/mergefail-$1" ] && { echo "merge blocked" >&2; exit 1; }
+    echo "merged $1 $2" >>"$D/merged" ;;
+  *) echo "fake-gh: unsupported pr $sub" >&2; exit 2 ;;
+esac
