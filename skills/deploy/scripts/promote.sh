@@ -534,7 +534,7 @@ fi
 MSG="#$PR is on $ENV_NAME ($TARGET_BRANCH)"
 if [ "$JSON" -eq 1 ]; then
   echo "DONE: $MSG" >&2
-  emit_json done "$MSG"
+  emit_json "done" "$MSG"
 else
   echo "DONE: $MSG"
 fi
