@@ -102,7 +102,6 @@ echo "Checking requirements:"
 if ! (cd "$DEPS_DIR" && bash "$DEST/scripts/check-deps.sh" ${DEPS_ARGS[@]+"${DEPS_ARGS[@]}"}); then
   echo
   echo "The skill is installed, but some requirements are missing (see above)."
-  [ "$INSTALL_DEPS" -eq 1 ] || echo "Re-run with --install-deps to install gh and jq automatically."
 fi
 
 # --- a starting config for a project install -------------------------------------

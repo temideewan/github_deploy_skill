@@ -22,6 +22,7 @@ done
 MIN_GH="2.20.0" # `gh pr checks --watch` and `--json` on pr commands
 MIN_JQ="1.6"    # IN(), ascii_downcase, any/2
 FAILED=0
+TOOLS_MISSING=0 # a tool, which --install can fix
 
 ok() { echo "ok    $*"; }
 bad() { echo "MISSING $*"; FAILED=1; }
@@ -64,11 +65,12 @@ try_install() { # $1 = package
 need_tool() { # $1 = command, $2 = package, $3 = min version, $4 = version command
   local cmd="$1" pkg="$2" min="$3" version
   if ! command -v "$cmd" >/dev/null 2>&1; then
-    try_install "$pkg" || { bad "$cmd: not installed. Install: $(install_hint "$pkg")"; return; }
+    try_install "$pkg" || { bad "$cmd: not installed. Install: $(install_hint "$pkg")"; TOOLS_MISSING=1; return; }
   fi
   version=$(eval "$4" 2>/dev/null | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)
   if [ -n "$min" ] && [ -n "$version" ] && ! version_ge "$version" "$min"; then
     bad "$cmd $version is older than $min. Upgrade: $(install_hint "$pkg" | sed 's/install/upgrade/')"
+    TOOLS_MISSING=1
     return
   fi
   ok "$cmd ${version:-}"
@@ -101,7 +103,9 @@ if [ "$CHECK_REPO" -eq 1 ] && command -v git >/dev/null 2>&1; then
 fi
 
 if [ "$FAILED" -eq 1 ]; then
-  [ "$INSTALL" -eq 1 ] || echo "Some requirements are missing. Re-run with --install to install the tools automatically."
+  if [ "$INSTALL" -eq 0 ] && [ "$TOOLS_MISSING" -eq 1 ]; then
+    echo "Some tools are missing. Re-run with --install to install them automatically."
+  fi
   exit 1
 fi
 echo "All requirements met."
