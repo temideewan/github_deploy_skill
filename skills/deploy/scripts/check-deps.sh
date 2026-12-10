@@ -104,7 +104,7 @@ fi
 
 if [ "$FAILED" -eq 1 ]; then
   if [ "$INSTALL" -eq 0 ] && [ "$TOOLS_MISSING" -eq 1 ]; then
-    echo "Some tools are missing. Re-run with --install to install them automatically."
+    echo "Some tools are missing. Re-run with ${DEPLOY_INSTALL_FLAG:---install} to install them automatically."
   fi
   exit 1
 fi

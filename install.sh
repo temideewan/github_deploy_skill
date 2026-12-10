@@ -99,7 +99,7 @@ else
 fi
 echo
 echo "Checking requirements:"
-if ! (cd "$DEPS_DIR" && bash "$DEST/scripts/check-deps.sh" ${DEPS_ARGS[@]+"${DEPS_ARGS[@]}"}); then
+if ! (cd "$DEPS_DIR" && DEPLOY_INSTALL_FLAG=--install-deps bash "$DEST/scripts/check-deps.sh" ${DEPS_ARGS[@]+"${DEPS_ARGS[@]}"}); then
   echo
   echo "The skill is installed, but some requirements are missing (see above)."
 fi
