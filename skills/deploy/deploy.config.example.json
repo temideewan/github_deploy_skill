@@ -16,6 +16,9 @@
     "waitForChecks": true,
     "noChecksTimeoutSeconds": 180,
     "pollIntervalSeconds": 30,
-    "registerDelaySeconds": 10
+    "registerDelaySeconds": 10,
+    "mergeTimeoutSeconds": 3600,
+    "headSyncTimeoutSeconds": 120,
+    "settleSeconds": 30
   }
 }

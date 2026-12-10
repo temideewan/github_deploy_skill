@@ -1,16 +1,35 @@
 #!/usr/bin/env bash
-# A stand-in for the GitHub CLI, driven by files in $FAKE_GH_DIR:
-#   pr-<n>                     "<base>\t<state>\t<title>" for `gh pr view <n>`
-#   open-<base>-<head>         number of an open PR between two branches
-#   latest-<state>-<base>      number returned for `gh pr list --author @me`
-#   fail-<n>                   checks fail on PR <n>
-#   nochecks-<n>               PR <n> reports no checks
-#   mergefail-<n>              `gh pr merge <n>` fails
-#   next                       number for the next created PR (default 100)
-# Every call is appended to $FAKE_GH_DIR/calls.
+# A stand-in for the GitHub CLI. Pull requests are JSON files, and merges are
+# real git merges into the bare repository at $FAKE_GH_REMOTE, so the branches
+# promote.sh fetches really change.
+#
+# State in $FAKE_GH_DIR:
+#   prs/<n>.json        a PR: number, baseRefName, headRefName, state, title,
+#                       author ("me" or another login), isDraft,
+#                       isCrossRepository, updatedAt, mergedAt, mergeCommit
+#   repo                "owner/name" for `gh repo view` (default acme/app)
+#   next                number for the next created PR (default 100)
+# Behaviour switches, per PR <n>:
+#   fail-<n>            its checks fail
+#   pending-<n>         its checks never finish (still pending after --watch)
+#   nochecks-<n>        it has no checks. If the file holds a number k, checks
+#                       appear after k reads of statusCheckRollup.
+#   late-<n>            holds a number k: after k reads of statusCheckRollup a
+#                       second check appears (one that starts after CI). With
+#                       latefail-<n>, that check fails.
+#   stalehead-<n>       holds a number k: the first k reads of headRefOid
+#                       return an old commit (GitHub hasn't caught up yet)
+#   mergefail-<n>       `gh pr merge` fails
+#   phantom-<n>         `gh pr merge` reports success and marks it merged,
+#                       but its branch never lands
+#   queue-<n>           `gh pr merge` only queues it. If the file holds a number
+#                       k, it merges after k state reads; empty = never.
+# Logs: calls (every invocation), created, merged.
 set -u
 D="$FAKE_GH_DIR"
+REMOTE="${FAKE_GH_REMOTE:-}"
 echo "$*" >>"$D/calls"
+mkdir -p "$D/prs"
 
 arg() { # value after flag $1 in the remaining args
   local flag="$1"; shift
@@ -19,34 +38,144 @@ arg() { # value after flag $1 in the remaining args
     shift
   done
 }
+has_flag() { local flag="$1"; shift; for a in "$@"; do [ "$a" = "$flag" ] && return 0; done; return 1; }
 
-[ "$1" = auth ] && exit 0
-[ "$1" = pr ] || { echo "fake-gh: unsupported: $*" >&2; exit 2; }
+# Decrements the counter in file $1; true while it was above zero.
+countdown() {
+  local n
+  [ -f "$1" ] || return 1
+  n=$(cat "$1")
+  [ -z "$n" ] && return 0 # empty: forever
+  [ "$n" -gt 0 ] || return 1
+  echo $((n - 1)) >"$1"
+  return 0
+}
+
+head_sha() { git --git-dir="$REMOTE" rev-parse "refs/heads/$1" 2>/dev/null; }
+commit_date() { TZ=UTC git --git-dir="$REMOTE" log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ "$1" 2>/dev/null; }
+
+# Prints PR <n> as JSON with its live fields filled in.
+# Counters only tick on `gh pr view` ($2 = live), not on `gh pr list`.
+pr_json() {
+  local n="$1" live="${2:-}" f="$D/prs/$1.json" head sha checks
+  [ -f "$f" ] || return 1
+  head=$(jq -r '.headRefName // ""' "$f")
+  sha=$(head_sha "$head")
+  checks='[{"name":"ci","conclusion":"SUCCESS"}]'
+  if [ -n "$live" ]; then
+    if countdown "$D/stalehead-$n"; then sha="0000000000000000000000000000000000000000"; fi
+    if countdown "$D/nochecks-$n"; then checks='[]'; fi
+    if [ -f "$D/late-$n" ] && ! countdown "$D/late-$n"; then
+      touch "$D/late-appeared-$n"
+      checks='[{"name":"ci","conclusion":"SUCCESS"},{"name":"deploy-preview","conclusion":null}]'
+    fi
+    # A queued merge lands once its counter runs out.
+    if [ -f "$D/queue-method-$n" ] && ! countdown "$D/queue-$n"; then
+      do_merge "$n" "$(cat "$D/queue-method-$n")" >/dev/null
+      rm -f "$D/queue-$n" "$D/queue-method-$n"
+    fi
+  elif [ -f "$D/nochecks-$n" ]; then
+    checks='[]'
+  fi
+  jq --arg sha "$sha" --argjson checks "$checks" --arg date "$(commit_date "$sha")" \
+    '{author: "me", isDraft: false, isCrossRepository: false, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
+      mergedAt: null, mergeCommit: null, autoMergeRequest: null}
+     + . + {headRefOid: $sha, statusCheckRollup: $checks, commits: (if $date == "" then [] else [{oid: $sha, committedDate: $date}] end)}' "$D/prs/$n.json"
+}
+
+# Merges PR <n> into its base in the remote, for real.
+do_merge() {
+  local n="$1" method="$2" f="$D/prs/$1.json" base head w oid
+  base=$(jq -r .baseRefName "$f"); head=$(jq -r .headRefName "$f")
+  w=$(mktemp -d)
+  git clone -q "$REMOTE" "$w/r" 2>/dev/null
+  (
+    cd "$w/r" || exit 1
+    git config user.email gh@example.com; git config user.name gh
+    git checkout -q "$base"
+    case "$method" in
+      --merge) git merge -q --no-ff -m "Merge #$n" "origin/$head" ;;
+      *) git merge -q --squash "origin/$head" && git commit -qm "#$n ($method)" ;;
+    esac || exit 1
+    git push -q origin "$base"
+  ) >/dev/null 2>&1 || { rm -rf "$w"; echo "merge conflict" >&2; return 1; }
+  oid=$(head_sha "$base")
+  rm -rf "$w"
+  jq --arg oid "$oid" --arg at "2026-06-01T00:00:$(printf '%02d' $((n % 60)))Z" \
+    '.state = "MERGED" | .mergeCommit = {oid: $oid} | .mergedAt = $at' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+  echo "merged $n $method" >>"$D/merged"
+}
+
+# Applies --jq like gh does, or prints the JSON.
+out() { local q; q=$(arg --jq "$@"); if [ -n "$q" ]; then jq -r "$q"; else cat; fi; }
+
+case "${1:-}" in
+  auth) exit 0 ;;
+  repo)
+    [ "$2" = view ] || exit 2
+    jq -n --arg r "$(cat "$D/repo" 2>/dev/null || echo acme/app)" '{nameWithOwner: $r}' | out "$@"
+    exit 0 ;;
+  pr) ;;
+  *) echo "fake-gh: unsupported: $*" >&2; exit 2 ;;
+esac
+
 sub="$2"; shift 2
 case "$sub" in
   view)
-    [ -f "$D/pr-$1" ] || { echo "no pull requests found" >&2; exit 1; }
-    cat "$D/pr-$1" ;;
+    n="$1"
+    json=$(pr_json "$n" live) || { echo "no pull requests found" >&2; exit 1; }
+    printf '%s\n' "$json" | out "$@" ;;
   list)
-    base=$(arg --base "$@"); head=$(arg --head "$@"); state=$(arg --state "$@")
-    if [ -n "$head" ]; then
-      [ -f "$D/open-$base-$head" ] && cat "$D/open-$base-$head"
-    else
-      [ -f "$D/latest-$state-$base" ] && cat "$D/latest-$state-$base"
-    fi
-    exit 0 ;;
+    base=$(arg --base "$@"); head=$(arg --head "$@"); state=$(arg --state "$@"); author=$(arg --author "$@")
+    limit=$(arg --limit "$@"); [ -n "$limit" ] || limit=30
+    all="[]"
+    for f in "$D"/prs/*.json; do
+      [ -f "$f" ] || continue
+      all=$(printf '%s' "$all" | jq --argjson p "$(pr_json "$(basename "$f" .json)")" '. + [$p]')
+    done
+    printf '%s' "$all" | jq --arg base "$base" --arg head "$head" --arg state "$state" --arg author "$author" --argjson limit "$limit" '
+      map(select(($base == "" or .baseRefName == $base)
+        and ($head == "" or .headRefName == $head)
+        and ($state == "" or $state == "all" or (.state | ascii_downcase) == $state)
+        and ($author == "" or ($author == "@me" and .author == "me") or .author == $author)))
+      | sort_by(.number) | reverse | .[:$limit]' | out "$@" ;;
   checks)
     n="$1"
-    [ -f "$D/nochecks-$n" ] && { echo "no checks reported on the 'x' branch"; exit 1; }
+    if [ -f "$D/nochecks-$n" ] && { [ -z "$(cat "$D/nochecks-$n")" ] || [ "$(cat "$D/nochecks-$n")" -gt 0 ]; }; then
+      echo "no checks reported on the 'x' branch" >&2; exit 1
+    fi
     [ -f "$D/fail-$n" ] && { echo "ci	fail	1m	https://ci.example/$n"; exit 1; }
+    [ -f "$D/late-appeared-$n" ] && [ -f "$D/latefail-$n" ] && { echo "deploy-preview	fail	1m	https://ci.example/late/$n"; exit 1; }
+    [ -f "$D/pending-$n" ] && { echo "ci	pending	0	https://ci.example/$n"; exit 8; }
     echo "ci	pass	1m	https://ci.example/$n"; exit 0 ;;
   create)
     n=$(cat "$D/next" 2>/dev/null || echo 100)
     echo $((n + 1)) >"$D/next"
+    jq -n --argjson n "$n" --arg base "$(arg --base "$@")" --arg head "$(arg --head "$@")" --arg title "$(arg --title "$@")" \
+      --arg now "$(TZ=UTC date +%Y-%m-%dT%H:%M:%SZ)" \
+      '{number: $n, baseRefName: $base, headRefName: $head, state: "OPEN", title: $title, createdAt: $now}' >"$D/prs/$n.json"
     echo "created $n $(arg --head "$@") -> $(arg --base "$@") title=$(arg --title "$@")" >>"$D/created"
+    printf '%s\n' "$(arg --body "$@")" >"$D/body-$n"
     echo "https://github.com/acme/app/pull/$n" ;;
   merge)
-    [ -f "$D/mergefail-$1" ] && { echo "merge blocked" >&2; exit 1; }
-    echo "merged $1 $2" >>"$D/merged" ;;
+    n="$1"; method="$2"
+    [ -f "$D/mergefail-$n" ] && { echo "merge blocked" >&2; exit 1; }
+    f="$D/prs/$n.json"
+    [ -f "$f" ] || { echo "no pull requests found" >&2; exit 1; }
+    want=$(arg --match-head-commit "$@")
+    if [ -n "$want" ] && [ "$want" != "$(head_sha "$(jq -r .headRefName "$f")")" ]; then
+      echo "Head branch was modified. Review and try the merge again." >&2; exit 1
+    fi
+    if [ -f "$D/phantom-$n" ]; then
+      jq --arg oid "$(head_sha "$(jq -r .headRefName "$f")")" '.state = "MERGED" | .mergeCommit = {oid: $oid}' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+      echo "merged $n $method (phantom)" >>"$D/merged"
+      exit 0
+    fi
+    if [ -f "$D/queue-$n" ]; then
+      echo "$method" >"$D/queue-method-$n"
+      echo "queued $n $method" >>"$D/merged"
+      exit 0
+    fi
+    do_merge "$n" "$method" || exit 1 ;;
   *) echo "fake-gh: unsupported pr $sub" >&2; exit 2 ;;
 esac

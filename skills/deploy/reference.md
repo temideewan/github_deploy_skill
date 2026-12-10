@@ -1,9 +1,10 @@
 # deploy.config.json reference
 
-The deploy skill reads its config from the first of these that exists:
-1. `--config <file>`, or the `DEPLOY_CONFIG` environment variable;
-2. `<repo root>/.claude/deploy.config.json`;
-3. `<repo root>/deploy.config.json`.
+The deploy skill reads its config from:
+1. `--config <file>`, or the `DEPLOY_CONFIG` environment variable, if given;
+2. otherwise `<repo root>/deploy.config.json`, or `<repo root>/.claude/deploy.config.json` (where older versions put it). If both exist, the script stops and asks you to keep one.
+
+Unknown fields are reported as errors, so a typo like `mergeMetod` doesn't silently fall back to a default.
 
 ```json
 {
@@ -25,7 +26,10 @@ The deploy skill reads its config from the first of these that exists:
     "waitForChecks": true,
     "noChecksTimeoutSeconds": 180,
     "pollIntervalSeconds": 30,
-    "registerDelaySeconds": 10
+    "registerDelaySeconds": 10,
+    "mergeTimeoutSeconds": 3600,
+    "headSyncTimeoutSeconds": 120,
+    "settleSeconds": 30
   }
 }
 ```
@@ -33,12 +37,12 @@ The deploy skill reads its config from the first of these that exists:
 | Field | Required | Default | Meaning |
 |---|---|---|---|
 | `version` | no | `1` | Schema version. |
-| `remote` | no | `origin` | Git remote used to compare branches. |
-| `branches` | **yes** | — | The chain, in order. `branches[0]` is where feature PRs land. At least two entries, no duplicates. |
+| `remote` | no | `origin` | Git remote used to compare branches. Letters, digits, `.`, `_` and `-`. |
+| `branches` | **yes** | — | The chain, in order. `branches[0]` is where feature PRs land. At least two entries, no duplicates, each a valid git branch name. |
 | `environments` | **yes** | — | Environment name → `{ branch, aliases?, confirm? }`. |
 | `environments.<name>.branch` | **yes** | — | The branch this environment deploys from. Must be in `branches`, and not `branches[0]`. |
 | `environments.<name>.aliases` | no | `[]` | Other words for this environment. Matching ignores case. Names and aliases must be unique across environments. |
-| `environments.<name>.confirm` | no | `false` | When `true`, the skill shows a dry run and asks before deploying. |
+| `environments.<name>.confirm` | no | `false` | `true` or `false`. When `true`, the script refuses to deploy without `--yes`: the agent shows a dry run and asks first. |
 | `mergeMethod` | no | `merge` | How the feature PR is merged: `merge`, `squash` or `rebase`. |
 | `promotionMergeMethod` | no | `mergeMethod` | How promotion PRs are merged. Keep `merge` unless your team squashes on purpose: squashing a promotion makes the branches' histories diverge, and later promotions then conflict. |
 | `promotionPr.title` | no | `{Head}` | Title template for promotion PRs. |
@@ -46,8 +50,27 @@ The deploy skill reads its config from the first of these that exists:
 | `promotionPr.body` | no | see above | Body template for promotion PRs. |
 | `checks.waitForChecks` | no | `true` | `false` merges without waiting for CI. Branch protection still applies. |
 | `checks.noChecksTimeoutSeconds` | no | `180` | How long to wait for checks to appear before treating a PR as having none. |
-| `checks.pollIntervalSeconds` | no | `30` | How often `gh pr checks --watch` polls. |
-| `checks.registerDelaySeconds` | no | `10` | The pause after opening a promotion PR, so CI can register its checks. |
+| `checks.pollIntervalSeconds` | no | `30` | How often to poll GitHub (checks, merge state). At least 1. |
+| `checks.registerDelaySeconds` | no | `10` | The pause after opening a promotion PR (or moving its branch), so CI can register its checks. |
+| `checks.mergeTimeoutSeconds` | no | `3600` | How long to wait for a PR to show as merged after asking to merge it, for example while it's in a merge queue. When it runs out, the script stops; run the same command again once the PR has merged. |
+| `checks.settleSeconds` | no | `30` | Once every check has passed, the PR's latest commit (or the PR, if newer) must be at least this old before merging; the checks are then read again. This catches checks that start only after others finish, such as `workflow_run` workflows. Raise it if yours start later. |
+| `checks.headSyncTimeoutSeconds` | no | `120` | How long to wait for GitHub to show a reused promotion PR at its branch's new commit, so its checks are for that commit. |
+
+## Command line
+
+```
+promote.sh <pr-number | pr-url | latest> <environment> [--dry-run] [--yes] [--json] [--no-wait] [--config FILE]
+promote.sh --describe | --validate [--config FILE]
+```
+
+| Option | |
+|---|---|
+| `--dry-run` | Print the plan; open and merge nothing. |
+| `--yes` | Needed for an environment with `confirm: true`, and when `latest` picks a PR that is still open. |
+| `--no-wait` | Don't block on CI, a merge queue or GitHub catching up: do what can be done now, then exit 3 with a `WAITING:` line. Run the same command again later to continue. For agents and CI steps with a time limit. |
+| `--json` | Print one JSON object on stdout at the end: `status` (`done`, `dry-run`, `waiting` or `stopped`), `message`, `pr`, `environment`, `branch`, `dryRun` and `hops` (`pr`, `head`, `base`, `result`). Progress goes to stderr. |
+
+Exit status is 0 on success, 1 when it stops, and 3 when `--no-wait` returns before it's finished. Running the same command again picks up where it left off.
 
 ## Template placeholders
 
@@ -56,7 +79,7 @@ The deploy skill reads its config from the first of these that exists:
 | `{head}` / `{Head}` | Source branch / the same, capitalised |
 | `{base}` / `{Base}` | Target branch / the same, capitalised |
 | `{pr}` | The feature PR's number |
-| `{title}` | The feature PR's title |
+| `{title}` | The feature PR's title, inserted as is: placeholders inside it are not expanded |
 | `{env}` | The environment being deployed to |
 
 ## Example flows
