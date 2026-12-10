@@ -12,7 +12,7 @@ no() { FAIL=$((FAIL + 1)); echo "--- FAIL: $1"; [ -n "${2:-}" ] && echo "$2"; }
 git init -q --bare "$WORK/remote.git"
 git init -q "$WORK/app"
 (
-  cd "$WORK/app"
+  cd "$WORK/app" || exit 1
   git config user.email t@example.com; git config user.name test
   git checkout -q -b main; echo 1 >f; git add f; git commit -qm one
   git remote add origin "$WORK/remote.git"

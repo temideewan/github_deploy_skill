@@ -19,7 +19,7 @@ make_repo() {
   git init -q --bare "$remote"
   git init -q "$seed"
   (
-    cd "$seed"
+    cd "$seed" || exit 1
     git config user.email t@example.com
     git config user.name test
     git checkout -q -b main
