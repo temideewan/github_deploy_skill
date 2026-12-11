@@ -250,7 +250,7 @@ if [ "$SCOPE" = project ] && [ "$WRITE_CONFIG" -eq 1 ]; then
             mergeMethod: "merge",
             promotionMergeMethod: "merge",
             promotionPr: { title: "{Head}", body: "Promote `{head}` to `{base}`. Includes #{pr} ({title})." },
-            checks: { waitForChecks: true, noChecksTimeoutSeconds: 180, pollIntervalSeconds: 30, registerDelaySeconds: 10, settleSeconds: 30 }
+            checks: { waitForChecks: true, noChecksTimeoutSeconds: 180, pollIntervalSeconds: 30, registerDelaySeconds: 10, settleSeconds: 30, checksTimeoutSeconds: 7200 }
           }' >"$CONFIG.tmp"
       if (cd "$PROJECT_DIR" && bash "$DEST/scripts/promote.sh" --validate --config "$CONFIG.tmp" >/dev/null 2>&1); then
         mv "$CONFIG.tmp" "$CONFIG"

@@ -42,7 +42,7 @@ setup() {
 
 # config <jq filter>: the example config, fast timings, then the filter.
 config() {
-  jq '.checks.registerDelaySeconds = 0 | .checks.pollIntervalSeconds = 1 | .checks.noChecksTimeoutSeconds = 3 | .checks.mergeTimeoutSeconds = 5 | .checks.headSyncTimeoutSeconds = 5 | .checks.settleSeconds = 0 | '"$1" \
+  jq '.checks.registerDelaySeconds = 0 | .checks.pollIntervalSeconds = 1 | .checks.noChecksTimeoutSeconds = 3 | .checks.mergeTimeoutSeconds = 5 | .checks.headSyncTimeoutSeconds = 5 | .checks.settleSeconds = 0 | .checks.checksTimeoutSeconds = 3 | '"$1" \
     "$ROOT/skills/deploy/deploy.config.example.json" >"$T/repo/deploy.config.json"
 }
 
@@ -100,6 +100,7 @@ hasnt() { ! has "$1"; }
 file_has() { [ -f "$1" ] && grep -qF -- "$2" "$1"; }
 no_file() { [ ! -f "$1" ]; }
 not() { ! "$@"; }
+json_is() { printf '%s' "$OUT" | jq -e "$1" >/dev/null 2>&1; }
 
 # --- the normal path ------------------------------------------------------------
 t_staging() {
@@ -191,7 +192,7 @@ t_pending_checks() {
   feature 42 development "Add login"
   touch "$T/gh/pending-42"
   run 42 staging
-  check "pending checks: STOPPED" has "STOPPED: checks did not pass on #42"
+  check "pending checks: STOPPED after the timeout" has "STOPPED: checks on #42 are still running after 3s"
   check "pending checks: nothing merged" no_file "$T/gh/merged"
 }
 
@@ -344,7 +345,7 @@ t_no_wait() {
   check "no-wait: exit 3" test "$CODE" -eq 3
   check "no-wait: says what it waits for" has "WAITING: checks are still running on #42"
   check "no-wait: nothing merged" no_file "$T/gh/merged"
-  check "no-wait: didn't block on --watch" not file_has "$T/gh/calls" "--watch"
+  check "no-wait: didn't block" test "$(grep -c 'pr view 42' "$T/gh/calls")" -le 3
   OUT=$(cd "$T/repo" && PATH="$T/bin:$PATH" FAKE_GH_DIR="$T/gh" FAKE_GH_REMOTE="$REMOTE" bash "$PROMOTE" 42 staging --no-wait --json 2>/dev/null)
   check "no-wait: json status waiting" bash -c "printf '%s' '$OUT' | jq -e '.status == \"waiting\"' >/dev/null"
   rm "$T/gh/pending-42"
@@ -451,6 +452,62 @@ t_no_wait_window_carries_over() {
   sleep 4
   run 42 staging --no-wait
   check "window: later run treats it as none" has "#42: no checks reported after 3s"
+}
+
+# Checks that are running finish, then the PR merges.
+t_checks_finish() {
+  setup
+  config '.checks.checksTimeoutSeconds = 30'
+  feature 42 development "Add login"
+  echo 3 >"$T/gh/pending-42"
+  run 42 staging
+  check "checks finish: waits" has "#42: waiting for checks to finish"
+  check "checks finish: then merges" lands 42 staging
+}
+
+# Commit statuses count too, not only check runs.
+t_commit_status() {
+  setup
+  feature 42 development "Add login"
+  echo FAILURE >"$T/gh/status-42"
+  run 42 staging
+  check "commit status: a failing one stops" has "STOPPED: checks did not pass on #42"
+  echo PENDING >"$T/gh/status-42"
+  run 42 staging
+  check "commit status: a pending one is waited on" has "STOPPED: checks on #42 are still running"
+  echo SUCCESS >"$T/gh/status-42"
+  run 42 staging
+  check "commit status: a passing one is fine" lands 42 staging
+}
+
+# Auto-merge was already on, and someone pushes while it waits to merge.
+t_auto_merge_head_moves() {
+  setup
+  feature 42 development "Add login"
+  touch "$T/gh/automerge-42"
+  echo 99 >"$T/gh/queue-42"
+  echo MERGE >"$T/gh/queue-method-42"
+  echo 4 >"$T/gh/movehead-42"
+  run 42 staging
+  check "auto-merge: a new head is refused" has "#42's head changed to"
+  check "auto-merge: says to turn it off" has "If auto-merge is on, turn it off"
+  check "auto-merge: gh merge not called again" not file_has "$T/gh/calls" "pr merge 42"
+}
+
+t_json_control_chars() {
+  setup
+  feature 42 development "Add login"
+  OUT=$(cd "$T/repo" && PATH="$T/bin:$PATH" FAKE_GH_DIR="$T/gh" FAKE_GH_REMOTE="$REMOTE" bash "$PROMOTE" 42 staging --json --expect-head "$(printf 'a\bb')" 2>/dev/null)
+  check "json: control characters escaped" json_is '.status == "stopped" and (.message | contains("a\bb"))'
+}
+
+t_state_dir_unwritable() {
+  setup
+  feature 42 development "Add login"
+  echo >"$T/gh/nochecks-42"
+  touch "$T/repo/.git/deploy-skill"
+  run 42 staging
+  check "state dir: a storage failure stops" has "STOPPED: could not save wait state"
 }
 
 t_confirm_required() {
@@ -640,7 +697,8 @@ TESTS="t_staging t_prod_alias_and_reuse t_hotfix_starts_midway t_custom_flow_and
   t_no_checks t_checks_appear_late t_single_branch_clone t_nothing_to_promote t_merge_queue t_merge_queue_stuck
   t_phantom_merge t_late_check t_late_check_passes t_no_wait t_no_wait_queue t_shallow_clone_verifies t_queue_squashes_promotion t_verified_in_json
   t_queue_warning_is_not_queued t_queued_not_requested_twice t_latest_rerun_names_the_pr t_expect_head
-  t_no_wait_window_carries_over t_confirm_required t_latest t_latest_prefers_newest t_fork_pr_ignored
+  t_no_wait_window_carries_over t_checks_finish t_commit_status t_auto_merge_head_moves t_json_control_chars
+  t_state_dir_unwritable t_confirm_required t_latest t_latest_prefers_newest t_fork_pr_ignored
   t_dry_run_matches_real_run t_dry_run_skips_when_nothing_changes t_stale_head t_stale_head_timeout
   t_url_other_repo t_placeholder_in_title t_json t_config_locations t_validate t_describe"
 for t in ${ONLY:-$TESTS}; do

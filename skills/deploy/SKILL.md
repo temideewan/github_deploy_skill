@@ -101,5 +101,5 @@ When the project has no config, or the user wants to change it:
   - is skipped when there's nothing to promote.
 - **When it stops:** at the first failed check, failed merge (for example missing approvals or branch protection), a merge that doesn't complete in time, or if the PR's code isn't on the target branch at the end.
 - **When there are no checks:** if none show up within `checks.noChecksTimeoutSeconds` (default 180), the PR is treated as having none.
-- **Checks that start late** (for example a workflow triggered when CI finishes): after the checks pass, it waits until the PR's latest commit is `checks.settleSeconds` old (default 30) and looks again, so a check that started in the meantime is waited for too.
+- **Checks that start late** (for example a workflow triggered when CI finishes): after the checks pass, it waits `checks.settleSeconds` (default 30) from when it first saw them pass, and looks again, so a check that started in the meantime is waited for too.
 - **Dry run:** `--dry-run` prints what would happen without opening or merging anything. Hops above a PR that isn't merged yet are shown as `would-open`, because the merge will give them something to promote.

@@ -49,10 +49,14 @@ CONFIG="${DEPLOY_CONFIG:-}"
 POSITIONAL=()
 HOPS="" # one "pr<TAB>head<TAB>base<TAB>result" line per hop
 
-json_str() { # a JSON string, without needing jq
+json_str() { # a JSON string
+  if command -v jq >/dev/null 2>&1; then
+    jq -n --arg s "$1" '$s' | tr -d '\n'
+    return
+  fi
   local s="$1"
-  s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\t'/\\t}; s=${s//$'\r'/}
-  printf '"%s"' "$s"
+  s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\t'/\\t}
+  printf '"%s"' "$(printf '%s' "$s" | LC_ALL=C tr -d '\000-\037\177')"
 }
 
 # Prints the --json result. $1 = status, $2 = message.
@@ -183,7 +187,7 @@ CONFIG_PROBLEMS=$(jq -r '
       (if .checks == null then empty
        elif (.checks | type) != "object" then "checks must be an object"
        else
-         (.checks | unknown(["waitForChecks", "noChecksTimeoutSeconds", "pollIntervalSeconds", "registerDelaySeconds", "mergeTimeoutSeconds", "headSyncTimeoutSeconds", "settleSeconds"])[]
+         (.checks | unknown(["waitForChecks", "noChecksTimeoutSeconds", "pollIntervalSeconds", "registerDelaySeconds", "mergeTimeoutSeconds", "headSyncTimeoutSeconds", "settleSeconds", "checksTimeoutSeconds"])[]
            | "checks: unknown field \"\(.)\""),
          (if .checks.waitForChecks == null or (.checks.waitForChecks | type) == "boolean" then empty else "checks.waitForChecks must be true or false" end),
          (.checks.noChecksTimeoutSeconds | seconds("noChecksTimeoutSeconds")),
@@ -191,6 +195,7 @@ CONFIG_PROBLEMS=$(jq -r '
          (.checks.mergeTimeoutSeconds | seconds("mergeTimeoutSeconds")),
          (.checks.headSyncTimeoutSeconds | seconds("headSyncTimeoutSeconds")),
          (.checks.settleSeconds | seconds("settleSeconds")),
+         (.checks.checksTimeoutSeconds | seconds("checksTimeoutSeconds")),
          (if .checks.pollIntervalSeconds == null or (.checks.pollIntervalSeconds | type == "number" and . >= 1) then empty
           else "checks.pollIntervalSeconds must be a number of seconds, 1 or more" end)
        end)
@@ -221,6 +226,7 @@ REGISTER_DELAY=$(cfg '.checks.registerDelaySeconds // 10 | floor')
 MERGE_TIMEOUT=$(cfg '.checks.mergeTimeoutSeconds // 3600 | floor')
 HEAD_SYNC_TIMEOUT=$(cfg '.checks.headSyncTimeoutSeconds // 120 | floor')
 SETTLE=$(cfg '.checks.settleSeconds // 30 | floor')
+CHECKS_TIMEOUT=$(cfg '.checks.checksTimeoutSeconds // 7200 | floor')
 FIRST_BRANCH=$(cfg '.branches[0]')
 
 branch_at() { jq -r --argjson i "$1" '.branches[$i]' "$CONFIG"; }
@@ -338,9 +344,14 @@ wait_or_return() { # $1 = what we are waiting for
 # Remembers when something was first seen, across runs (--no-wait re-runs
 # continue the same windows), in the repository's git directory.
 STATE_DIR="$(git rev-parse --absolute-git-dir 2>/dev/null || echo /nonexistent)/deploy-skill"
-since() { # $1 = key; prints the epoch seconds it was first seen
-  [ -f "$STATE_DIR/$1" ] || { mkdir -p "$STATE_DIR" && date +%s >"$STATE_DIR/$1"; } 2>/dev/null || { date +%s; return; }
-  cat "$STATE_DIR/$1"
+since() { # $1 = key; prints the epoch seconds it was first seen; fails if it can't store it
+  local f="$STATE_DIR/$1" t=""
+  [ -f "$f" ] && t=$(cat "$f" 2>/dev/null)
+  if ! [[ "$t" =~ ^[0-9]+$ ]]; then
+    t=$(date +%s)
+    { mkdir -p "$STATE_DIR" && echo "$t" >"$f"; } 2>/dev/null || return 1
+  fi
+  echo "$t"
 }
 forget() { local k; for k in "$@"; do rm -f "$STATE_DIR/$k"; done; }
 
@@ -351,13 +362,25 @@ forget() { local k; for k in "$@"; do rm -f "$STATE_DIR/$k"; done; }
 #   starts after others finish (workflow_run, deploy previews) is not missed.
 wait_checks() {
   [ "$WAIT_FOR_CHECKS" -eq 1 ] || { log "#$1: not waiting for checks (checks.waitForChecks is false)"; return 0; }
-  local info n sha rc now first said_settle=0
+  local info n state sha now first said_settle=0 said_running=0
   while :; do
-    info=$(gh pr view "$1" --json statusCheckRollup,headRefOid \
-      --jq '[(.statusCheckRollup | length), .headRefOid] | @tsv') || die "could not read the checks on #$1"
-    IFS=$'\t' read -r n sha <<<"$info"
+    # The state of every check, from the PR's check rollup (check runs and
+    # commit statuses), so it doesn't depend on `gh pr checks` exit codes,
+    # which differ between gh versions.
+    info=$(gh pr view "$1" --json statusCheckRollup,headRefOid --jq '
+      [.statusCheckRollup[]
+       | if .__typename == "StatusContext" or (has("state") and (has("status") | not)) then
+           (if .state == "SUCCESS" then "pass" elif (.state == "PENDING" or .state == "EXPECTED") then "pending" else "fail" end)
+         else
+           (if .status != "COMPLETED" then "pending"
+            elif (.conclusion | IN("SUCCESS", "NEUTRAL", "SKIPPED")) then "pass" else "fail" end)
+         end] as $s
+      | [($s | length),
+         (if any($s[]; . == "fail") then "fail" elif any($s[]; . == "pending") then "pending" else "pass" end),
+         .headRefOid] | @tsv') || die "could not read the checks on #$1"
+    IFS=$'\t' read -r n state sha <<<"$info"
     if [ "$n" -eq 0 ]; then
-      first=$(since "pr$1-$sha-nochecks")
+      first=$(since "pr$1-$sha-nochecks") || die "could not save wait state in $STATE_DIR"
       now=$(date +%s) # after since(), so the age is never negative
       if [ $((now - first)) -ge "$NO_CHECKS_TIMEOUT" ]; then
         log "#$1: no checks reported after ${NO_CHECKS_TIMEOUT}s, treating as none"
@@ -367,11 +390,10 @@ wait_checks() {
       wait_or_return "#$1 has no checks yet (treated as none after ${NO_CHECKS_TIMEOUT}s)"
       continue
     fi
-    gh pr checks "$1" >/dev/null 2>&1
-    rc=$?
-    case "$rc" in
-      0)
-        first=$(since "pr$1-$sha-passed")
+    case "$state" in
+      pass)
+        forget "pr$1-$sha-running"
+        first=$(since "pr$1-$sha-passed") || die "could not save wait state in $STATE_DIR"
         now=$(date +%s)
         if [ $((now - first)) -lt "$SETTLE" ]; then
           [ "$said_settle" -eq 1 ] || log "#$1: checks passed; waiting ${SETTLE}s in case more start"
@@ -382,19 +404,20 @@ wait_checks() {
         forget "pr$1-$sha-nochecks" "pr$1-$sha-passed"
         log "#$1: all checks passed"
         return 0 ;;
-      8)
-        # Still running.
+      pending)
         forget "pr$1-$sha-passed"
-        [ "$NO_WAIT" -eq 1 ] && wait_or_return "checks are still running on #$1"
-        gh pr checks "$1" --watch --interval "$POLL_INTERVAL" >/dev/null 2>&1
-        gh pr checks "$1" >/dev/null 2>&1
-        if [ $? -eq 8 ]; then
+        first=$(since "pr$1-$sha-running") || die "could not save wait state in $STATE_DIR"
+        now=$(date +%s)
+        if [ $((now - first)) -ge "$CHECKS_TIMEOUT" ]; then
           gh pr checks "$1" >&2
-          die "checks did not pass on #$1 (still pending after watching them)"
+          forget "pr$1-$sha-running"
+          die "checks on #$1 are still running after ${CHECKS_TIMEOUT}s"
         fi
-        ;;
+        [ "$said_running" -eq 1 ] || log "#$1: waiting for checks to finish"
+        said_running=1
+        wait_or_return "checks are still running on #$1" ;;
       *)
-        forget "pr$1-$sha-passed"
+        forget "pr$1-$sha-passed" "pr$1-$sha-running"
         gh pr checks "$1" >&2
         die "checks did not pass on #$1" ;;
     esac
@@ -431,7 +454,7 @@ merge_requested() {
 # until GitHub says it is merged (a merge queue or auto-merge can delay that).
 # On a re-run, a merge already on the way is not requested again.
 merge() {
-  local waited=0 state out
+  local waited=0 state out head
   state=$(gh pr view "$1" --json state --jq .state) || die "could not read #$1"
   if [ "$state" = OPEN ] && ! merge_requested "$1"; then
     if ! out=$(gh pr merge "$1" "--$2" --match-head-commit "$3" 2>&1); then
@@ -443,8 +466,13 @@ merge() {
       fi
     fi
   fi
+  # Auto-merge or a merge queue merges whatever the head is when it lands, so
+  # watch that the head stays the commit whose checks passed.
   while :; do
-    state=$(gh pr view "$1" --json state --jq .state) || die "could not read #$1"
+    IFS=$'\t' read -r state head <<<"$(gh pr view "$1" --json state,headRefOid --jq '[.state, .headRefOid] | @tsv')"
+    [ -n "$state" ] || die "could not read #$1"
+    [ "$head" = "$3" ] ||
+      die "#$1's head changed to ${head:0:12} after its checks passed on ${3:0:12}$([ "$state" = MERGED ] && echo ", and it was merged that way: check what landed" || echo ". If auto-merge is on, turn it off, then $RERUN")"
     case "$state" in
       MERGED) log "#$1: merged"; return 0 ;;
       CLOSED) die "#$1 was closed without being merged" ;;

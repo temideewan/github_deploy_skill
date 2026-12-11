@@ -11,7 +11,12 @@
 #   next                number for the next created PR (default 100)
 # Behaviour switches, per PR <n>:
 #   fail-<n>            its checks fail
-#   pending-<n>         its checks never finish (still pending after --watch)
+#   pending-<n>         its checks are still running: forever if the file is
+#                       empty, or for k reads of statusCheckRollup
+#   status-<n>          also has a commit status with this state (PENDING,
+#                       SUCCESS, FAILURE...)
+#   automerge-<n>       auto-merge is already enabled on it
+#   movehead-<n>        holds k: after k reads, someone pushes to its branch
 #   nochecks-<n>        it has no checks. If the file holds a number k, checks
 #                       appear after k reads of statusCheckRollup.
 #   late-<n>            holds a number k: after k reads of statusCheckRollup a
@@ -62,13 +67,32 @@ pr_json() {
   [ -f "$f" ] || return 1
   head=$(jq -r '.headRefName // ""' "$f")
   sha=$(head_sha "$head")
-  checks='[{"name":"ci","conclusion":"SUCCESS"}]'
+  local ci='{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}'
+  [ -f "$D/fail-$n" ] && ci='{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"FAILURE"}'
+  if [ -f "$D/pending-$n" ]; then
+    if [ -z "$live" ] || countdown "$D/pending-$n"; then
+      ci='{"__typename":"CheckRun","name":"ci","status":"IN_PROGRESS","conclusion":null}'
+    else
+      rm -f "$D/pending-$n"
+    fi
+  fi
+  checks="[$ci"
+  # A commit status (StatusContext), with the state in the file.
+  [ -f "$D/status-$n" ] && checks="$checks,{\"__typename\":\"StatusContext\",\"context\":\"legacy\",\"state\":\"$(cat "$D/status-$n")\"}"
+  if [ -f "$D/late-appeared-$n" ] || { [ -n "$live" ] && [ -f "$D/late-$n" ] && ! countdown "$D/late-$n"; }; then
+    touch "$D/late-appeared-$n"
+    late=SUCCESS; [ -f "$D/latefail-$n" ] && late=FAILURE
+    checks="$checks,{\"__typename\":\"CheckRun\",\"name\":\"deploy-preview\",\"status\":\"COMPLETED\",\"conclusion\":\"$late\"}"
+  fi
+  checks="$checks]"
   if [ -n "$live" ]; then
     if countdown "$D/stalehead-$n"; then sha="0000000000000000000000000000000000000000"; fi
     if countdown "$D/nochecks-$n"; then checks='[]'; fi
-    if [ -f "$D/late-$n" ] && ! countdown "$D/late-$n"; then
-      touch "$D/late-appeared-$n"
-      checks='[{"name":"ci","conclusion":"SUCCESS"},{"name":"deploy-preview","conclusion":null}]'
+    # Someone pushes to the PR's branch after k reads.
+    if [ -f "$D/movehead-$n" ] && ! countdown "$D/movehead-$n"; then
+      rm -f "$D/movehead-$n"
+      push_commit "$head"
+      sha=$(head_sha "$head")
     fi
     # A queued merge lands once its counter runs out.
     if [ -f "$D/queue-method-$n" ] && ! countdown "$D/queue-$n"; then
@@ -78,10 +102,20 @@ pr_json() {
   elif [ -f "$D/nochecks-$n" ]; then
     checks='[]'
   fi
-  jq --arg sha "$sha" --argjson checks "$checks" --arg date "$(commit_date "$sha")" \
+  local auto=false; [ -f "$D/automerge-$n" ] && auto=true
+  jq --arg sha "$sha" --argjson checks "$checks" --arg date "$(commit_date "$sha")" --argjson auto "$auto" \
     '{author: "me", isDraft: false, isCrossRepository: false, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
       mergedAt: null, mergeCommit: null, autoMergeRequest: null}
-     + . + {headRefOid: $sha, statusCheckRollup: $checks, commits: (if $date == "" then [] else [{oid: $sha, committedDate: $date}] end)}' "$D/prs/$n.json"
+     + . + (if $auto then {autoMergeRequest: {mergeMethod: "MERGE"}} else {} end) + {headRefOid: $sha, statusCheckRollup: $checks, commits: (if $date == "" then [] else [{oid: $sha, committedDate: $date}] end)}' "$D/prs/$n.json"
+}
+
+# Adds a commit to branch $1 in the remote.
+push_commit() {
+  local w; w=$(mktemp -d)
+  git clone -q "$REMOTE" "$w/r" 2>/dev/null
+  (cd "$w/r" && git config user.email x@example.com && git config user.name x &&
+    git checkout -q "$1" && echo pushed >>pushed && git add pushed && git commit -qm pushed && git push -q origin "$1") >/dev/null 2>&1
+  rm -rf "$w"
 }
 
 # Merges PR <n> into its base in the remote, for real.

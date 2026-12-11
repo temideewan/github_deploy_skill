@@ -126,13 +126,13 @@ The config lives at `<repo root>/deploy.config.json`. Configs from earlier versi
 ## How it works
 
 `skills/deploy/scripts/promote.sh` does the work with git and the GitHub CLI:
-1. **The feature PR:** wait for its checks to appear and pass, merge exactly the commit that was checked (`gh pr merge --match-head-commit`), and wait until GitHub reports it merged. That covers merge queues and auto-merge.
+1. **The feature PR:** wait for its checks to appear and pass (read from the PR's check rollup, so it works the same on every supported `gh`), merge exactly the commit that was checked (`gh pr merge --match-head-commit`), and wait until GitHub reports it merged. That covers merge queues and auto-merge.
 2. **Each promotion hop** (`branch -> next branch`):
    - fetch both branches and compare them; skip the hop if there's nothing to promote;
    - reuse an open PR from this repository (never a fork's), or open one;
    - wait until GitHub shows the PR at the branch's latest commit, so the checks are for that commit;
    - wait for its checks, merge, and wait until it's merged.
-   Once checks pass, it waits until the commit is `checks.settleSeconds` old and reads them again, so checks that start late (such as `workflow_run` workflows) aren't skipped.
+   Once checks pass, it waits `checks.settleSeconds` from when it first saw them pass, then reads them again, so checks that start late (such as `workflow_run` workflows) aren't skipped.
 3. **At the end**, check that the feature PR's merge commit is on the target branch (asking GitHub when the clone is shallow). If a promotion was squashed, that can't be traced, and `DONE` says it's not verified.
 
 Promotion PRs use merge commits by default. Squashing them makes the long-lived branches' histories diverge, so later promotions conflict. With squashed promotions, the final check can't trace the commit, so `DONE` is marked not verified.

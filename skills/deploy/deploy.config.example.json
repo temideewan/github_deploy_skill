@@ -19,6 +19,7 @@
     "registerDelaySeconds": 10,
     "mergeTimeoutSeconds": 3600,
     "headSyncTimeoutSeconds": 120,
-    "settleSeconds": 30
+    "settleSeconds": 30,
+    "checksTimeoutSeconds": 7200
   }
 }

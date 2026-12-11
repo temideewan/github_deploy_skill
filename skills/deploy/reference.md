@@ -29,7 +29,8 @@ Unknown fields are reported as errors, so a typo like `mergeMetod` doesn't silen
     "registerDelaySeconds": 10,
     "mergeTimeoutSeconds": 3600,
     "headSyncTimeoutSeconds": 120,
-    "settleSeconds": 30
+    "settleSeconds": 30,
+    "checksTimeoutSeconds": 7200
   }
 }
 ```
@@ -53,7 +54,8 @@ Unknown fields are reported as errors, so a typo like `mergeMetod` doesn't silen
 | `checks.pollIntervalSeconds` | no | `30` | How often to poll GitHub (checks, merge state). At least 1. |
 | `checks.registerDelaySeconds` | no | `10` | The pause after opening a promotion PR (or moving its branch), so CI can register its checks. |
 | `checks.mergeTimeoutSeconds` | no | `3600` | How long to wait for a PR to show as merged after asking to merge it, for example while it's in a merge queue. When it runs out, the script stops; run the same command again once the PR has merged. |
-| `checks.settleSeconds` | no | `30` | Once every check has passed, the PR's latest commit (or the PR, if newer) must be at least this old before merging; the checks are then read again. This catches checks that start only after others finish, such as `workflow_run` workflows. Raise it if yours start later. |
+| `checks.settleSeconds` | no | `30` | Once every check has passed, wait this long after first seeing them pass, then read them again before merging. This catches checks that start only after others finish, such as `workflow_run` workflows. Raise it if yours start later. |
+| `checks.checksTimeoutSeconds` | no | `7200` | How long checks may stay running before the script stops. |
 | `checks.headSyncTimeoutSeconds` | no | `120` | How long to wait for GitHub to show a reused promotion PR at its branch's new commit, so its checks are for that commit. |
 
 ## Command line
