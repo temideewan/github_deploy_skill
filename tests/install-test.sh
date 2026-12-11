@@ -78,8 +78,12 @@ echo "# Project notes" >"$WORK/multi/AGENTS.md"
 OUT=$(inst --project "$WORK/multi" --agent agents-md --force)
 grep -q '.agents/skills/deploy/SKILL.md' "$WORK/multi/AGENTS.md" && grep -q '^# Project notes' "$WORK/multi/AGENTS.md" && ok ||
   no "agents-md: adds a section and keeps the file" "$OUT$(cat "$WORK/multi/AGENTS.md")"
+# Re-running (here with a stale path in the section) replaces it.
+sed -i.bak 's#\.agents/skills/deploy#stale/path#g' "$WORK/multi/AGENTS.md" && rm -f "$WORK/multi/AGENTS.md.bak"
 OUT=$(inst --project "$WORK/multi" --agent agents-md --force)
-[ "$(grep -c 'deploy skill: start' "$WORK/multi/AGENTS.md")" -eq 1 ] && ok || no "agents-md: re-run keeps one section" "$(cat "$WORK/multi/AGENTS.md")"
+[ "$(grep -c 'deploy skill: start' "$WORK/multi/AGENTS.md")" -eq 1 ] && ! grep -q 'stale/path' "$WORK/multi/AGENTS.md" &&
+  grep -q '.agents/skills/deploy/SKILL.md' "$WORK/multi/AGENTS.md" && ! echo "$OUT" | grep -q 'awk:' && ok ||
+  no "agents-md: re-run replaces the section" "$OUT$(cat "$WORK/multi/AGENTS.md")"
 
 # A start marker without an end marker: refuse, and leave the file alone.
 printf '# Notes\n<!-- deploy skill: start -->\nold\n## Keep me\n' >"$WORK/multi/AGENTS.md"
@@ -87,6 +91,13 @@ cp "$WORK/multi/AGENTS.md" "$WORK/agents-before.md"
 OUT=$(inst --project "$WORK/multi" --agent agents-md --force)
 [ $? -ne 0 ] && echo "$OUT" | grep -q "incomplete deploy section" && cmp -s "$WORK/multi/AGENTS.md" "$WORK/agents-before.md" && ok ||
   no "agents-md: a broken section is refused, file untouched" "$OUT"
+
+# CRLF line endings: the existing section is found and replaced.
+printf '# Notes\r\n<!-- deploy skill: start -->\r\nsee old/path\r\n<!-- deploy skill: end -->\r\n## Keep me\r\n' >"$WORK/multi/AGENTS.md"
+OUT=$(inst --project "$WORK/multi" --agent agents-md --force)
+! grep -q 'old/path' "$WORK/multi/AGENTS.md" && grep -q 'Keep me' "$WORK/multi/AGENTS.md" &&
+  [ "$(tr -d '\r' <"$WORK/multi/AGENTS.md" | grep -c 'deploy skill: start')" -eq 1 ] && ok ||
+  no "agents-md: CRLF section replaced" "$OUT$(cat "$WORK/multi/AGENTS.md")"
 
 # --- branch detection ----------------------------------------------------------------
 project "$WORK/mm" main master develop

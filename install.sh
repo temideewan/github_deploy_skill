@@ -130,14 +130,16 @@ fi
 
 # AGENTS.md: an existing section must have exactly one start and one end
 # marker, in that order, or rewriting it could drop the rest of the file.
-MD_START="<!-- $NAME skill: start -->"
-MD_END="<!-- $NAME skill: end -->"
+export MD_START="<!-- $NAME skill: start -->"
+export MD_END="<!-- $NAME skill: end -->"
 if [ "$AGENTS_MD" -eq 1 ] && [ -f "$PROJECT_DIR/AGENTS.md" ]; then
-  starts=$(grep -cxF "$MD_START" "$PROJECT_DIR/AGENTS.md" || true)
-  ends=$(grep -cxF "$MD_END" "$PROJECT_DIR/AGENTS.md" || true)
+  # Line endings may be CRLF: compare without the CR, as the rewrite does.
+  md_lines() { tr -d '\r' <"$PROJECT_DIR/AGENTS.md"; }
+  starts=$(md_lines | grep -cxF "$MD_START" || true)
+  ends=$(md_lines | grep -cxF "$MD_END" || true)
   if [ "$starts" -ne 0 ] || [ "$ends" -ne 0 ]; then
-    first_start=$({ grep -nxF "$MD_START" "$PROJECT_DIR/AGENTS.md" || true; } | head -1 | cut -d: -f1)
-    first_end=$({ grep -nxF "$MD_END" "$PROJECT_DIR/AGENTS.md" || true; } | head -1 | cut -d: -f1)
+    first_start=$(md_lines | { grep -nxF "$MD_START" || true; } | head -1 | cut -d: -f1)
+    first_end=$(md_lines | { grep -nxF "$MD_END" || true; } | head -1 | cut -d: -f1)
     if [ "$starts" -ne 1 ] || [ "$ends" -ne 1 ] || [ "${first_start:-0}" -ge "${first_end:-0}" ]; then
       fail "$PROJECT_DIR/AGENTS.md has an incomplete $NAME section (it needs one \"$MD_START\" line, then one \"$MD_END\" line). Fix or remove it, then run this again"
     fi
@@ -182,12 +184,15 @@ When asked to deploy or promote a pull request to an environment ("deploy #123 t
 $END
 EOF
 )
-  if [ -f "$MD" ] && grep -qF "$START" "$MD"; then
+  if [ -f "$MD" ] && tr -d '\r' <"$MD" | grep -qxF "$START"; then
     # Replace the existing block.
-    awk -v start="$START" -v end="$END" -v block="$BLOCK" '
-      $0 == start { print block; skip = 1; next }
-      $0 == end { skip = 0; next }
-      !skip { print }' "$MD" >"$MD.tmp" && mv "$MD.tmp" "$MD"
+    # Values go through the environment: macOS awk rejects newlines in -v.
+    MD_BLOCK="$BLOCK" awk '
+      { line = $0; sub(/\r$/, "", line) }
+      line == ENVIRON["MD_START"] { print ENVIRON["MD_BLOCK"]; skip = 1; next }
+      line == ENVIRON["MD_END"] { skip = 0; next }
+      !skip { print }' "$MD" >"$MD.tmp" || { rm -f "$MD.tmp"; fail "could not update $MD"; }
+    mv "$MD.tmp" "$MD"
     echo "Updated the $NAME section in $MD"
   else
     { [ -s "$MD" ] && printf '\n'; printf '%s\n' "$BLOCK"; } >>"$MD"
