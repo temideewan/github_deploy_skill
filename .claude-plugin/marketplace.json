@@ -1,6 +1,11 @@
 {
   "name": "github-deploy-skill",
-  "owner": { "name": "temideewan" },
+  "owner": {
+    "name": "temideewan"
+  },
+  "metadata": {
+    "description": "Promote GitHub pull requests through a configurable branch chain."
+  },
   "plugins": [
     {
       "name": "github-deploy",
